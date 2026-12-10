@@ -49,12 +49,17 @@ def _read_layer(path: Path) -> gpd.GeoDataFrame:
 
 
 @lru_cache(maxsize=1)
-def _bundle() -> dict[str, Any]:
+def _saved_model() -> dict[str, Any]:
     if not MODEL_PATH.exists():
         raise FireMLError(
             f"Модель не найдена: {MODEL_PATH}. Запустите ml/fire_point_model/train_fire_point_model.py."
         )
-    saved = joblib.load(MODEL_PATH)
+    return joblib.load(MODEL_PATH)
+
+
+@lru_cache(maxsize=1)
+def _bundle() -> dict[str, Any]:
+    saved = _saved_model()
     crs = saved["metric_crs"]
 
     admin = _read_layer(
@@ -94,9 +99,73 @@ def _district(admin: gpd.GeoDataFrame, point: Point) -> int:
     return int(hit[0]) if len(hit) else -1
 
 
+def _registry_formula(
+    saved: dict[str, Any], lat: float, lon: float, month: int | None = None
+) -> dict[str, Any]:
+    """Fallback when the customer's vector layers are not installed.
+
+    Uses the distance-decay coefficients fitted on the same ISDM registry and
+    resolves road/settlement distances from OSM. This keeps the method usable
+    without the proprietary shapefiles, at the cost of dropping the railway,
+    district and the model's own non-linear corrections.
+    """
+    from .osm import nearest_distances_from_osm
+
+    context = nearest_distances_from_osm(lat, lon)
+    road_m = context.get("road_distance_m")
+    settlement_m = context.get("settlement_distance_m")
+    if road_m is None or settlement_m is None:
+        raise FireMLError(
+            "Не удалось получить расстояния до дороги и населённого пункта. "
+            "Загрузите Shapefile дорог или повторите расчёт при доступном OSM."
+        )
+
+    params = saved["formula_parameters"]
+    intensity = (
+        float(params["LAMBDA0"])
+        * math.exp(-float(params["BETA"]) * float(road_m))
+        * math.exp(-float(params["GAMMA"]) * float(settlement_m))
+    )
+    probability = -math.expm1(-intensity)
+
+    return {
+        "mode": "formula_fallback",
+        "fallback_reason": (
+            "Слои заказчика (дороги NexGIS, населённые пункты, железные дороги, "
+            "районы Бурятии) не установлены."
+        ),
+        "features": {
+            "dist_road_m": float(road_m),
+            "dist_settlement_m": float(settlement_m),
+            "dist_railway_m": None,
+            "district": None,
+            "month": month or date.today().month,
+        },
+        "intensity_per_ha_year": intensity,
+        "probability": probability,
+        "odds": probability / (1 - probability) if probability < 1 else math.inf,
+        "fires_per_year": saved["fires_per_year"],
+        "area_ha": saved["area_ha"],
+        "distance_sources": {
+            "road": context.get("road_source", "osm"),
+            "settlement": context.get("settlement_source", "osm"),
+        },
+    }
+
+
 def point_fire_probability(lat: float, lon: float, month: int | None = None) -> dict[str, Any]:
     """Annual probability of at least one fire on 1 ha at the point."""
-    bundle = _bundle()
+    try:
+        bundle = _bundle()
+    except FireMLError as error:
+        # A missing model is fatal; missing customer layers fall back to the
+        # registry-fitted distance-decay coefficients.
+        if not MODEL_PATH.exists():
+            raise
+        fallback = _registry_formula(_saved_model(), lat, lon, month)
+        fallback["fallback_reason"] = f"{fallback['fallback_reason']} {error}"
+        return fallback
+
     x, y = bundle["transformer"].transform(lon, lat)
     point = Point(x, y)
 
@@ -115,6 +184,7 @@ def point_fire_probability(lat: float, lon: float, month: int | None = None) -> 
     probability = -math.expm1(-intensity)
 
     return {
+        "mode": "model",
         "features": features,
         "intensity_per_ha_year": intensity,
         "probability": probability,

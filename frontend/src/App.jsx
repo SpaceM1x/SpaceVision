@@ -1492,6 +1492,12 @@ export default function App() {
     setMobileNavOpen(false);
   }
 
+  function showRoadsOnMap() {
+    // Refresh the layer so the map fits to the freshly uploaded geometry.
+    loadRoads();
+    goTo("map");
+  }
+
   async function calculateRisk(latlng, method = riskMethod) {
     if (!latlng || !token) return;
     setRiskLoading(true);
@@ -2064,6 +2070,17 @@ export default function App() {
                 </form>
                 {uploadStatus && <p className="status">{uploadStatus}</p>}
                 {uploadError && <p className="status error">{uploadError}</p>}
+                {roadsStatus?.uploaded && (
+                  <div className="status-actions">
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={showRoadsOnMap}
+                    >
+                      <MapPinned size={16} /> Показать дороги на карте
+                    </button>
+                  </div>
+                )}
                 <p className="muted">
                   После загрузки слой сразу используется на карте риска и в
                   расчёте плотности дорог.
@@ -2091,14 +2108,24 @@ export default function App() {
                       <p className="muted">Файлы не найдены.</p>
                     )}
                     <p className="path-text">{roadsStatus.roads_shp}</p>
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      onClick={handleClearRoads}
-                      disabled={!roadsStatus.uploaded}
-                    >
-                      Очистить загруженные SHP
-                    </button>
+                    <div className="status-actions">
+                      <button
+                        type="button"
+                        className="btn-primary btn-sm"
+                        onClick={showRoadsOnMap}
+                        disabled={!roadsStatus.uploaded}
+                      >
+                        <MapPinned size={16} /> Показать на карте
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        onClick={handleClearRoads}
+                        disabled={!roadsStatus.uploaded}
+                      >
+                        Очистить загруженные SHP
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="loading-block">

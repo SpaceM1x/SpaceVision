@@ -879,6 +879,21 @@ button[type="submit"]:hover:not(:disabled),
   margin-top: 12px;
 }
 
+.status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.status-actions .btn-primary,
+.status-actions .btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .alert.info {
   background: #eef5ff;
   border-color: #cfe0f7;

@@ -6,8 +6,10 @@ pyjwt
 geopandas
 shapely
 pyproj
-# Point fire-probability model trained on the ISDM registry (ml/fire_point_model)
-scikit-learn
+# Point fire-probability model trained on the ISDM registry (ml/fire_point_model).
+# Pin 1.7.2: fire_point_model.joblib was pickled with this version; newer
+# scikit-learn releases cannot unpickle its losses ("No module named '_loss'").
+scikit-learn==1.7.2
 joblib
 # GeoTIFF snapshots and the ISDM .xls registers
 rasterio
