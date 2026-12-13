@@ -567,3 +567,63 @@ def roads_geojson_from_osm(
         _road_query_cache[key] = (time.monotonic(), result)
     return result
 
+
+def thematic_geojson_from_osm(
+    lat: float,
+    lon: float,
+    radius_m: int = 10000,
+    layer: str = "water",
+) -> dict:
+    """Return OSM waterways or water bodies as GeoJSON."""
+    if layer not in {"water", "waterways"}:
+        raise ValueError("Поддерживаются только слои water и waterways.")
+    if _osm_circuit_open():
+        return {"type": "FeatureCollection", "features": [], "source": "none"}
+    selector = 'way["waterway"]' if layer == "waterways" else 'way["natural"="water"]'
+    query = f"""
+[out:json][timeout:8];
+{selector}(around:{int(radius_m)},{lat},{lon});
+out geom 3000;
+"""
+    request = Request(
+        os.environ.get("OSM_ENDPOINT", "https://overpass-api.de/api/interpreter"),
+        data=f"data={quote(query)}".encode("utf-8"),
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "User-Agent": "SpaceVision/1.0",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urlopen(request, timeout=_OSM_TIMEOUT_SECONDS) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, ValueError, OSError):
+        _open_osm_circuit()
+        return {"type": "FeatureCollection", "features": [], "source": "none"}
+
+    features = []
+    for element in payload.get("elements", []):
+        points = [
+            [float(point["lon"]), float(point["lat"])]
+            for point in element.get("geometry", [])
+            if "lat" in point and "lon" in point
+        ]
+        if len(points) < 2:
+            continue
+        tags = element.get("tags") or {}
+        is_polygon = layer == "water" and len(points) >= 4 and points[0] == points[-1]
+        features.append({
+            "type": "Feature",
+            "geometry": {
+                "type": "Polygon" if is_polygon else "LineString",
+                "coordinates": [points] if is_polygon else points,
+            },
+            "properties": {
+                "name": str(tags.get("name", "")),
+                "waterway": str(tags.get("waterway", "")),
+                "natural": str(tags.get("natural", "")),
+                "source": "osm",
+            },
+        })
+    return {"type": "FeatureCollection", "features": features, "source": "osm"}
+

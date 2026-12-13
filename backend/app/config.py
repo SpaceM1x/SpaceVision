@@ -22,6 +22,10 @@ SETTLEMENTS_SHP_PATH = _resolve_shp_path(
     os.environ.get("SETTLEMENTS_SHP_PATH", "gis/settlements/settlements.shp")
 )
 
+# Optional thematic layers. They are never inferred from missing files.
+RIVERS_SHP_PATH = _resolve_shp_path(os.environ.get("RIVERS_SHP_PATH", "gis/water/rivers.shp"))
+WATER_SHP_PATH = _resolve_shp_path(os.environ.get("WATER_SHP_PATH", "gis/water/water.shp"))
+
 # SHP road influence: characteristic distance (m). The weight is part of the
 # logistic model coefficients in ``fire_risk``.
 R0_METERS = float(os.environ.get("R0_METERS", "500.0"))

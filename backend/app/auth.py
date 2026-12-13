@@ -4,10 +4,14 @@ import base64
 import hashlib
 import hmac
 import secrets
+import os
 
 import jwt
 
-SECRET_KEY = "change-this-in-env"
+SECRET_KEY = os.environ.get(
+    "SPACEVISION_SECRET_KEY",
+    "spacevision-development-secret-change-in-production-2026",
+)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 

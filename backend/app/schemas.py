@@ -13,6 +13,63 @@ class LoginResponse(BaseModel):
     access_token: str
     role: str
     username: str
+    region_id: int | None = None
+    station_id: int | None = None
+
+
+class RegionCreate(BaseModel):
+    name: str
+    code: str | None = None
+    center_lat: float | None = None
+    center_lon: float | None = None
+    min_lat: float | None = None
+    min_lon: float | None = None
+    max_lat: float | None = None
+    max_lon: float | None = None
+
+
+class RegionOut(RegionCreate):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+
+class StationCreate(BaseModel):
+    region_id: int
+    name: str
+    address: str | None = None
+    contact_phone: str | None = None
+    responsible_person: str | None = None
+    lat: float | None = None
+    lon: float | None = None
+    active: bool = True
+
+
+class EmployeeCreate(BaseModel):
+    station_id: int
+    full_name: str
+    position: str
+    contact_phone: str | None = None
+    status: str = "active"
+
+
+class EquipmentCreate(BaseModel):
+    station_id: int
+    name: str
+    equipment_type: str
+    quantity: int = 1
+    condition: str | None = None
+    availability_status: str = "available"
+
+
+class StationOut(StationCreate):
+    id: int
+    employees: list[dict[str, Any]] = []
+    equipment: list[dict[str, Any]] = []
+
+    class Config:
+        from_attributes = True
 
 
 class PointRiskOut(BaseModel):

@@ -217,4 +217,44 @@ export async function getRiskHistory(token) {
   return parseResponse(response);
 }
 
+export async function getThematicLayer(token, layer, lat, lon, radiusM = 10000) {
+  const params = new URLSearchParams({ lat: String(lat), lon: String(lon), radius_m: String(radiusM) });
+  const response = await fetchWithTimeout(
+    `${API_URL}/layers/${layer}/geojson?${params}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    30000
+  );
+  return parseResponse(response);
+}
+
+export async function getRegions(token) {
+  const response = await fetchWithTimeout(`${API_URL}/regions`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseResponse(response);
+}
+
+export async function getFireStations(token, regionId = null) {
+  const query = regionId == null ? "" : `?region_id=${encodeURIComponent(regionId)}`;
+  const response = await fetchWithTimeout(`${API_URL}/fire-stations${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseResponse(response);
+}
+
+export async function getRiskGrid(token, bounds, options = {}) {
+  const params = new URLSearchParams({
+    min_lat: String(bounds.minLat),
+    min_lon: String(bounds.minLon),
+    max_lat: String(bounds.maxLat),
+    max_lon: String(bounds.maxLon),
+    cell_degrees: String(options.cellDegrees ?? 0.1),
+    mode: options.mode ?? "mathematical",
+  });
+  const response = await fetchWithTimeout(`${API_URL}/risk/grid?${params}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }, 60000);
+  return parseResponse(response);
+}
+
 export { API_URL };

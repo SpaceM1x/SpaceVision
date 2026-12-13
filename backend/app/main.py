@@ -16,7 +16,14 @@ from sqlalchemy.orm import Session
 
 from .analytics import build_analytics_summary
 from .auth import create_access_token, decode_token, hash_password, verify_password
-from .config import METRIC_CRS, R0_METERS, ROADS_SHP_PATH, SETTLEMENTS_SHP_PATH
+from .config import (
+    METRIC_CRS,
+    R0_METERS,
+    RIVERS_SHP_PATH,
+    ROADS_SHP_PATH,
+    SETTLEMENTS_SHP_PATH,
+    WATER_SHP_PATH,
+)
 from .database import (
     PREDICTION_DIR,
     SessionLocal,
@@ -28,6 +35,7 @@ from .distance import distance_to_nearest_road
 from .fire_history import FireRiskRecord, record_fire_risk
 from .fire_ml import FireMLError, point_fire_probability
 from .fire_registry import fire_statistics
+from .fire_registry import load_fire_registry
 from .fire_probability import (
     BETA,
     GAMMA,
@@ -45,11 +53,12 @@ from .fire_image import (
     start_preload,
 )
 from .fire_risk import risk_level_from_probability
-from .models import Upload, User
+from .models import AuditLog, Employee, Equipment, FireStation, Region, Upload, User
 from .osm import (
     nearest_distances_from_osm,
     roads_geojson_from_osm,
     settlements_geojson_from_osm,
+    thematic_geojson_from_osm,
 )
 from .point_probability import (
     DistanceDataError,
@@ -68,6 +77,7 @@ from .road_data import (
     invalidate_roads_cache,
 )
 from .road_influence import road_influence
+from .risk_grid import build_grid
 from .satellite import SatelliteTileError, fetch_satellite_tile
 from .settlement_data import (
     SettlementDataError,
@@ -83,6 +93,12 @@ from .schemas import (
     LoginResponse,
     PointRiskOut,
     UploadOut,
+    EmployeeCreate,
+    EquipmentCreate,
+    RegionCreate,
+    RegionOut,
+    StationCreate,
+    StationOut,
 )
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
@@ -173,6 +189,16 @@ def on_startup() -> None:
 
 def ensure_default_users() -> None:
     with SessionLocal() as db:
+        region = db.query(Region).filter(Region.code == "zaigraevsky").first()
+        if not region:
+            region = Region(
+                name="Заиграевский район",
+                code="zaigraevsky",
+                center_lat=51.85,
+                center_lon=108.27,
+            )
+            db.add(region)
+            db.flush()
         admin = db.query(User).filter(User.username == "admin").first()
         if not admin:
             db.add(
@@ -188,9 +214,14 @@ def ensure_default_users() -> None:
                 User(
                     username="operator",
                     password_hash=hash_password("operator123"),
-                    role="viewer",
+                    role="regional",
+                    region_id=region.id,
                 )
             )
+        elif user.role == "viewer":
+            # Keep existing installations usable while adopting the explicit RBAC names.
+            user.role = "regional"
+            user.region_id = user.region_id or region.id
         db.commit()
 
 
@@ -211,6 +242,250 @@ def get_current_user(
     return user
 
 
+def require_roles(*roles: str):
+    def dependency(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in roles:
+            raise HTTPException(status_code=403, detail="Недостаточно прав для этой операции.")
+        return current_user
+
+    return dependency
+
+
+def _scope_region_ids(current_user: User) -> list[int] | None:
+    """Return allowed region ids; None means unrestricted administrator access."""
+    if current_user.role == "admin":
+        return None
+    if current_user.region_id is None:
+        return []
+    return [current_user.region_id]
+
+
+def _write_audit(db: Session, user: User, action: str, entity: str, entity_id: int | None = None) -> None:
+    db.add(AuditLog(username=user.username, action=action, entity=entity, entity_id=entity_id))
+
+
+def _station_visible(station: FireStation, user: User) -> bool:
+    return user.role == "admin" or (
+        user.region_id is not None and station.region_id == user.region_id
+    )
+
+
+@app.get("/me")
+def current_user_info(current_user: User = Depends(get_current_user)) -> dict:
+    return {
+        "username": current_user.username,
+        "role": current_user.role,
+        "region_id": current_user.region_id,
+        "station_id": current_user.station_id,
+    }
+
+
+@app.get("/regions", response_model=list[RegionOut])
+def list_regions(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> list[Region]:
+    ids = _scope_region_ids(current_user)
+    query = db.query(Region).order_by(Region.name)
+    if ids is not None:
+        query = query.filter(Region.id.in_(ids)) if ids else query.filter(False)
+    return query.all()
+
+
+@app.post("/regions", response_model=RegionOut)
+def create_region(
+    payload: RegionCreate,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> Region:
+    region = Region(**payload.model_dump())
+    db.add(region)
+    db.flush()
+    _write_audit(db, current_user, "create", "region", region.id)
+    db.commit()
+    db.refresh(region)
+    return region
+
+
+def _station_payload(station: FireStation, db: Session) -> dict:
+    return {
+        **{field: getattr(station, field) for field in (
+            "id", "region_id", "name", "address", "contact_phone",
+            "responsible_person", "lat", "lon", "active"
+        )},
+        "employees": [
+            {field: getattr(item, field) for field in (
+                "id", "station_id", "full_name", "position", "contact_phone", "status"
+            )}
+            for item in db.query(Employee).filter(Employee.station_id == station.id).order_by(Employee.full_name)
+        ],
+        "equipment": [
+            {field: getattr(item, field) for field in (
+                "id", "station_id", "name", "equipment_type", "quantity",
+                "condition", "availability_status"
+            )}
+            for item in db.query(Equipment).filter(Equipment.station_id == station.id).order_by(Equipment.name)
+        ],
+    }
+
+
+@app.get("/fire-stations", response_model=list[StationOut])
+def list_fire_stations(
+    region_id: int | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    allowed = _scope_region_ids(current_user)
+    query = db.query(FireStation).order_by(FireStation.name)
+    if allowed is not None:
+        query = query.filter(FireStation.region_id.in_(allowed)) if allowed else query.filter(False)
+    if region_id is not None:
+        if allowed is not None and region_id not in allowed:
+            raise HTTPException(status_code=403, detail="Регион недоступен.")
+        query = query.filter(FireStation.region_id == region_id)
+    return [_station_payload(item, db) for item in query.all()]
+
+
+@app.post("/fire-stations", response_model=StationOut)
+def create_fire_station(
+    payload: StationCreate,
+    current_user: User = Depends(require_roles("admin", "regional")),
+    db: Session = Depends(get_db),
+) -> dict:
+    if current_user.role != "admin" and payload.region_id != current_user.region_id:
+        raise HTTPException(status_code=403, detail="Нельзя создавать пункт в другом регионе.")
+    if not db.query(Region).filter(Region.id == payload.region_id).first():
+        raise HTTPException(status_code=404, detail="Регион не найден.")
+    station = FireStation(**payload.model_dump())
+    db.add(station)
+    db.flush()
+    _write_audit(db, current_user, "create", "fire_station", station.id)
+    db.commit()
+    db.refresh(station)
+    return _station_payload(station, db)
+
+
+def _get_station_or_404(station_id: int, db: Session, user: User) -> FireStation:
+    station = db.query(FireStation).filter(FireStation.id == station_id).first()
+    if not station:
+        raise HTTPException(status_code=404, detail="Лесоохранный пункт не найден.")
+    if not _station_visible(station, user):
+        raise HTTPException(status_code=403, detail="Пункт недоступен для текущего пользователя.")
+    return station
+
+
+@app.post("/employees", response_model=dict)
+def create_employee(
+    payload: EmployeeCreate,
+    current_user: User = Depends(require_roles("admin", "regional", "lsp")),
+    db: Session = Depends(get_db),
+) -> dict:
+    station = _get_station_or_404(payload.station_id, db, current_user)
+    if current_user.role == "lsp" and current_user.station_id != station.id:
+        raise HTTPException(status_code=403, detail="Можно изменять только свой пункт.")
+    employee = Employee(**payload.model_dump())
+    db.add(employee)
+    db.flush()
+    _write_audit(db, current_user, "create", "employee", employee.id)
+    db.commit()
+    return {field: getattr(employee, field) for field in (
+        "id", "station_id", "full_name", "position", "contact_phone", "status"
+    )}
+
+
+@app.post("/equipment", response_model=dict)
+def create_equipment(
+    payload: EquipmentCreate,
+    current_user: User = Depends(require_roles("admin", "regional", "lsp")),
+    db: Session = Depends(get_db),
+) -> dict:
+    station = _get_station_or_404(payload.station_id, db, current_user)
+    if current_user.role == "lsp" and current_user.station_id != station.id:
+        raise HTTPException(status_code=403, detail="Можно изменять только свой пункт.")
+    equipment = Equipment(**payload.model_dump())
+    db.add(equipment)
+    db.flush()
+    _write_audit(db, current_user, "create", "equipment", equipment.id)
+    db.commit()
+    return {field: getattr(equipment, field) for field in (
+        "id", "station_id", "name", "equipment_type", "quantity",
+        "condition", "availability_status"
+    )}
+
+
+def _metric_distance_callback(cache):
+    if cache is None:
+        return None
+    transformer = Transformer.from_crs("EPSG:4326", cache.metric_crs, always_xy=True)
+    geometries = list(cache.metric_gdf.geometry)
+
+    def distance(point: Point) -> float:
+        x, y = transformer.transform(point.x, point.y)
+        metric_point = Point(x, y)
+        nearest = cache.tree.query_nearest(metric_point)
+        # Shapely 2 returns an index for a scalar query; support older variants.
+        index = int(nearest[0]) if hasattr(nearest, "__len__") and not isinstance(nearest, (int, float)) else int(nearest)
+        return float(metric_point.distance(geometries[index]))
+
+    return distance
+
+
+@app.get("/risk/grid")
+def risk_grid(
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    cell_degrees: float = Query(0.1, gt=0, le=2),
+    mode: Literal["historical", "mathematical", "current", "forecast"] = "mathematical",
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    del current_user
+    if not (-90 <= min_lat < max_lat <= 90 and -180 <= min_lon < max_lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректные границы области.")
+    if mode in {"current", "forecast"}:
+        # Weather and a calibrated forecast are intentionally not silently
+        # substituted by a static value.
+        raise HTTPException(
+            status_code=503,
+            detail="Текущий/прогнозный слой требует подключённого метеорологического источника.",
+        )
+    try:
+        frame = load_fire_registry()
+        fires = [
+            {
+                "lat": float(row.lat),
+                "lon": float(row.lon),
+                "date": row.date.to_pydatetime() if hasattr(row.date, "to_pydatetime") else row.date,
+                "area_ha": float(row.area_ha) if row.area_ha == row.area_ha else 0.0,
+            }
+            for row in frame.itertuples()
+        ]
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Исторический реестр недоступен: {error}") from error
+
+    roads = get_roads_cache()
+    if roads is None:
+        try:
+            roads = build_roads_cache(ROADS_SHP_PATH, METRIC_CRS)
+        except RoadDataError:
+            roads = None
+    settlements = _optional_settlements_cache()
+    try:
+        return build_grid(
+            min_lat=min_lat,
+            min_lon=min_lon,
+            max_lat=max_lat,
+            max_lon=max_lon,
+            cell_degrees=cell_degrees,
+            fires=fires,
+            roads=_metric_distance_callback(roads),
+            settlements=_metric_distance_callback(settlements),
+            mode=mode,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "time": datetime.utcnow().isoformat()}
@@ -222,7 +497,13 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Неверный логин или пароль.")
     token = create_access_token(user.username, user.role)
-    return LoginResponse(access_token=token, role=user.role, username=user.username)
+    return LoginResponse(
+        access_token=token,
+        role=user.role,
+        username=user.username,
+        region_id=user.region_id,
+        station_id=user.station_id,
+    )
 
 
 @app.get("/roads/geojson")
@@ -377,6 +658,47 @@ def roads_osm_geojson(
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise HTTPException(status_code=400, detail="Некорректные координаты.")
     return roads_geojson_from_osm(lat, lon, radius_m)
+
+
+@app.get("/layers/{layer}/geojson")
+def thematic_layer_geojson(
+    layer: Literal["rivers", "water"],
+    lat: float,
+    lon: float,
+    radius_m: int = Query(10000, ge=500, le=50000),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Return a validated local thematic layer, with OSM as an explicit fallback."""
+    del current_user
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректные координаты.")
+    path = RIVERS_SHP_PATH if layer == "rivers" else WATER_SHP_PATH
+    if path.exists():
+        try:
+            import geopandas as gpd
+            from shapely.geometry import box
+
+            gdf = gpd.read_file(path)
+            if gdf.crs is None:
+                raise ValueError("У слоя отсутствует CRS (.prj).")
+            gdf = gdf.to_crs("EPSG:4326")
+            lat_delta = radius_m / 111320.0
+            lon_delta = radius_m / max(1.0, 111320.0 * abs(math.cos(math.radians(lat))))
+            window = box(lon - lon_delta, lat - lat_delta, lon + lon_delta, lat + lat_delta)
+            subset = gdf[gdf.geometry.intersects(window)].copy()
+            payload = json.loads(subset.to_json())
+            payload["source"] = "local"
+            for feature in payload.get("features", []):
+                feature.setdefault("properties", {})["source"] = "local"
+            return payload
+        except Exception as error:
+            raise HTTPException(status_code=503, detail=f"Локальный слой повреждён: {error}") from error
+    return thematic_geojson_from_osm(
+        lat,
+        lon,
+        radius_m,
+        "waterways" if layer == "rivers" else "water",
+    )
 
 
 

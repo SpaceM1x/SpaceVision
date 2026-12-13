@@ -39,6 +39,9 @@ import {
   getAnalyticsSummary,
   getFireStatistics,
   getPointRisk,
+  getRegions,
+  getFireStations,
+  getThematicLayer,
   getRiskHistory,
   getRoads,
   getOsmRoads,
@@ -102,7 +105,12 @@ const RISK_GROUPS = {
   medium: ["medium", "moderate"],
   low: ["low", "very_low"],
 };
-const ROLE_LABELS = { admin: "Администратор", viewer: "Оператор" };
+const ROLE_LABELS = {
+  admin: "Администратор",
+  regional: "Региональный пользователь",
+  lsp: "Пользователь ЛСП",
+  viewer: "Оператор",
+};
 const DISTANCE_SOURCE_LABELS = {
   map: "слой карты Leaflet",
   shp: "SHP",
@@ -1244,6 +1252,10 @@ export default function App() {
   const [mapSnapshotId, setMapSnapshotId] = useState(null);
   const [fireStats, setFireStats] = useState(null);
   const [fireStatsError, setFireStatsError] = useState("");
+  const [regions, setRegions] = useState([]);
+  const [selectedRegionId, setSelectedRegionId] = useState("");
+  const [fireStations, setFireStations] = useState([]);
+  const [stationsError, setStationsError] = useState("");
 
   const [roads, setRoads] = useState(null);
   const [roadsError, setRoadsError] = useState("");
@@ -1251,6 +1263,10 @@ export default function App() {
   const [osmRoads, setOsmRoads] = useState(null);
   const [settlements, setSettlements] = useState(null);
   const [settlementsError, setSettlementsError] = useState("");
+  const [rivers, setRivers] = useState(null);
+  const [water, setWater] = useState(null);
+  const [showRivers, setShowRivers] = useState(true);
+  const [showWater, setShowWater] = useState(true);
   const settlementsRef = useRef({ data: null, lat: null, lon: null });
   const settlementsRequestRef = useRef(null);
   const [selectedPoint, setSelectedPoint] = useState(null);
@@ -1429,6 +1445,35 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
+    if (!token) return undefined;
+    let cancelled = false;
+    Promise.all([getRegions(token), getFireStations(token)])
+      .then(([regionItems, stationItems]) => {
+        if (cancelled) return;
+        const nextRegions = Array.isArray(regionItems) ? regionItems : [];
+        setRegions(nextRegions);
+        setFireStations(Array.isArray(stationItems) ? stationItems : []);
+        if (!selectedRegionId && nextRegions.length) {
+          setSelectedRegionId(String(nextRegions[0].id));
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) setStationsError(error.message || "Не удалось загрузить ЛСП.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, selectedRegionId]);
+
+  useEffect(() => {
+    if (!token || !selectedRegionId) return undefined;
+    getFireStations(token, selectedRegionId)
+      .then((items) => setFireStations(Array.isArray(items) ? items : []))
+      .catch((error) => setStationsError(error.message || "Не удалось загрузить ЛСП."));
+    return undefined;
+  }, [token, selectedRegionId]);
+
+  useEffect(() => {
     if (!token || activeTab !== "statistics" || fireStats) return undefined;
     let cancelled = false;
     setFireStatsError("");
@@ -1445,6 +1490,26 @@ export default function App() {
       cancelled = true;
     };
   }, [token, activeTab, fireStats]);
+
+  useEffect(() => {
+    if (!token || activeTab !== "map") return undefined;
+    let cancelled = false;
+    Promise.all([
+      getThematicLayer(token, "rivers", DEFAULT_CENTER[0], DEFAULT_CENTER[1]),
+      getThematicLayer(token, "water", DEFAULT_CENTER[0], DEFAULT_CENTER[1]),
+    ]).then(([riverData, waterData]) => {
+      if (!cancelled) {
+        setRivers(riverData);
+        setWater(waterData);
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setRivers(null);
+        setWater(null);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [token, activeTab]);
 
   const geoUploads = uploads.filter((item) => item.geo_bounds && item.roads_overlay_url);
   const snapshotUpload = geoUploads.find((item) => item.id === mapSnapshotId) || null;
@@ -1735,6 +1800,15 @@ export default function App() {
                     измеряются по слоям карты, затем рассчитывается вероятность.
                   </p>
                 </div>
+                <label className="map-region-select">
+                  Регион
+                  <select value={selectedRegionId} onChange={(event) => setSelectedRegionId(event.target.value)}>
+                    {!regions.length && <option value="">Нет доступных регионов</option>}
+                    {regions.map((region) => (
+                      <option key={region.id} value={region.id}>{region.name}</option>
+                    ))}
+                  </select>
+                </label>
                 <div className="layer-switcher">
                   <button
                     className={baseLayer === "scheme" ? "layer-btn active" : "layer-btn"}
@@ -1763,6 +1837,14 @@ export default function App() {
               )}
 
               <div className="snapshot-bar">
+                <label>
+                  <input type="checkbox" checked={showRivers} onChange={(event) => setShowRivers(event.target.checked)} />
+                  Реки
+                </label>
+                <label>
+                  <input type="checkbox" checked={showWater} onChange={(event) => setShowWater(event.target.checked)} />
+                  Водоёмы
+                </label>
                 <label>
                   Маска дорог на карте{" "}
                   <select
@@ -1853,6 +1935,22 @@ export default function App() {
                         style={{ color: "#1d4ed8", weight: 1, fillOpacity: 0.75 }}
                       />
                     )}
+                    {showRivers && rivers?.features?.length > 0 && (
+                      <GeoJSON data={rivers} pathOptions={{ color: "#0f766e", weight: 2, opacity: 0.9 }} />
+                    )}
+                    {showWater && water?.features?.length > 0 && (
+                      <GeoJSON data={water} pathOptions={{ color: "#2563eb", weight: 1.5, fillColor: "#60a5fa", fillOpacity: 0.35 }} />
+                    )}
+                    {fireStations.filter((station) => station.lat != null && station.lon != null).map((station) => (
+                      <Marker key={station.id} position={[station.lat, station.lon]}>
+                        <Popup>
+                          <strong>{station.name}</strong><br />
+                          {station.address || "Адрес не указан"}<br />
+                          Сотрудников: {station.employees?.length ?? 0}<br />
+                          Техники: {station.equipment?.length ?? 0}
+                        </Popup>
+                      </Marker>
+                    ))}
                     {selectedPoint && (
                       <Marker position={[selectedPoint.lat, selectedPoint.lng]}>
                         <Popup>
