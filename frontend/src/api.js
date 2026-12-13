@@ -227,6 +227,46 @@ export async function getThematicLayer(token, layer, lat, lon, radiusM = 10000) 
   return parseResponse(response);
 }
 
+export async function getFireWeather(token, lat, lon) {
+  const params = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+  const response = await fetchWithTimeout(`${API_URL}/weather/fire-danger?${params}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }, 15000);
+  return parseResponse(response);
+}
+
+export async function forecastFireSpread(token, payload) {
+  const response = await fetchWithTimeout(`${API_URL}/fires/spread`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  }, 15000);
+  return parseResponse(response);
+}
+
+export async function vectorizeUpload(token, uploadId, objectType = "road") {
+  const response = await fetchWithTimeout(
+    `${API_URL}/uploads/${uploadId}/vectorize?object_type=${encodeURIComponent(objectType)}`,
+    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+    120000
+  );
+  return parseResponse(response);
+}
+
+export async function getVectors(token, filters = {}) {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value != null && value !== "") params.set(key, String(value));
+  });
+  const response = await fetchWithTimeout(`${API_URL}/vectors/geojson?${params}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }, 30000);
+  return parseResponse(response);
+}
+
 export async function getRegions(token) {
   const response = await fetchWithTimeout(`${API_URL}/regions`, {
     headers: { Authorization: `Bearer ${token}` },

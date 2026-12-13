@@ -53,7 +53,17 @@ from .fire_image import (
     start_preload,
 )
 from .fire_risk import risk_level_from_probability
-from .models import AuditLog, Employee, Equipment, FireStation, Region, Upload, User
+from .fire_spread import forecast_spread
+from .models import (
+    AuditLog,
+    Employee,
+    Equipment,
+    FireStation,
+    Region,
+    Upload,
+    User,
+    VectorFeature,
+)
 from .osm import (
     nearest_distances_from_osm,
     roads_geojson_from_osm,
@@ -100,6 +110,7 @@ from .schemas import (
     StationCreate,
     StationOut,
 )
+from .vectorize import VectorizationError, vectorize_mask
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
 
@@ -640,6 +651,45 @@ def fires_statistics_endpoint(current_user: User = Depends(get_current_user)) ->
     """Fire statistics from the ISDM registry for the statistics module."""
     del current_user
     return fire_statistics()
+
+
+@app.get("/weather/fire-danger")
+def fire_weather_endpoint(
+    lat: float,
+    lon: float,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректные координаты.")
+    from .weather import fire_weather
+
+    return {"lat": lat, "lon": lon, **fire_weather(lat, lon)}
+
+
+@app.post("/fires/spread")
+def fire_spread_endpoint(
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Build forecast polygons for an active fire; all output is marked forecast."""
+    del current_user
+    try:
+        return forecast_spread(
+            lat=float(payload["lat"]),
+            lon=float(payload["lon"]),
+            horizons_hours=[float(value) for value in payload.get("horizons_hours", [6, 12, 24])],
+            wind_speed_mps=float(payload.get("wind_speed_mps", 0)),
+            wind_direction_deg=float(payload.get("wind_direction_deg", 0)),
+            temperature_c=(
+                float(payload["temperature_c"]) if payload.get("temperature_c") is not None else None
+            ),
+            humidity_pct=(
+                float(payload["humidity_pct"]) if payload.get("humidity_pct") is not None else None
+            ),
+            fuel_factor=float(payload.get("fuel_factor", 1.0)),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=f"Некорректные параметры прогноза: {error}") from error
 
 
 @app.get("/roads/osm/geojson")
@@ -1251,6 +1301,97 @@ def get_upload_overlay(upload_id: int, db: Session = Depends(get_db)):
     if not overlay_path.exists():
         raise HTTPException(status_code=404, detail="Overlay not found")
     return FileResponse(overlay_path)
+
+
+@app.post("/uploads/{upload_id}/vectorize")
+def vectorize_upload(
+    upload_id: int,
+    object_type: Literal["road", "water"] = "road",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Create reviewable vector features from a georeferenced segmentation mask."""
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
+        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    if None in (upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east):
+        raise HTTPException(status_code=422, detail="Для векторизации нужна геопривязка GeoTIFF.")
+    mask_path, _ = _prediction_paths(upload)
+    try:
+        result = vectorize_mask(
+            mask_path,
+            [upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east],
+            object_type=object_type,
+        )
+    except VectorizationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    for feature in result["features"]:
+        db_feature = VectorFeature(
+            upload_id=upload.id,
+            object_type=object_type,
+            source="neural_segmentation",
+            geometry_json=json.dumps(feature["geometry"], ensure_ascii=False),
+            confidence=feature["properties"].get("confidence"),
+            review_status="review",
+        )
+        db.add(db_feature)
+        db.flush()
+        feature["properties"]["database_id"] = db_feature.id
+    _write_audit(db, current_user, "vectorize", "upload", upload.id)
+    db.commit()
+    return result
+
+
+@app.get("/vectors/geojson")
+def list_vectors(
+    upload_id: int | None = None,
+    object_type: Literal["road", "water"] | None = None,
+    review_status: Literal["review", "approved", "rejected"] | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = db.query(VectorFeature).join(Upload, VectorFeature.upload_id == Upload.id)
+    if current_user.role != "admin":
+        query = query.filter(Upload.uploaded_by == current_user.username)
+    if upload_id is not None:
+        query = query.filter(VectorFeature.upload_id == upload_id)
+    if object_type is not None:
+        query = query.filter(VectorFeature.object_type == object_type)
+    if review_status is not None:
+        query = query.filter(VectorFeature.review_status == review_status)
+    features = []
+    for item in query.order_by(VectorFeature.created_at.desc()).all():
+        features.append({
+            "type": "Feature",
+            "id": item.id,
+            "geometry": json.loads(item.geometry_json),
+            "properties": {
+                "upload_id": item.upload_id,
+                "object_type": item.object_type,
+                "source": item.source,
+                "confidence": item.confidence,
+                "review_status": item.review_status,
+            },
+        })
+    return {"type": "FeatureCollection", "features": features, "source": "neural_segmentation"}
+
+
+@app.post("/vectors/{feature_id}/review")
+def review_vector(
+    feature_id: int,
+    status: Literal["approved", "rejected"],
+    current_user: User = Depends(require_roles("admin", "regional")),
+    db: Session = Depends(get_db),
+) -> dict:
+    feature = db.query(VectorFeature).filter(VectorFeature.id == feature_id).first()
+    if not feature:
+        raise HTTPException(status_code=404, detail="Векторный объект не найден.")
+    feature.review_status = status
+    _write_audit(db, current_user, "review", "vector_feature", feature.id)
+    db.commit()
+    return {"id": feature.id, "review_status": feature.review_status}
 
 
 @app.get("/tiles/{z}/{x}/{y}")
