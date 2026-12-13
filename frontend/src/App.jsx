@@ -44,6 +44,8 @@ import {
   getActiveFires,
   getHistoricalFires,
   getThematicLayer,
+  downloadVectorExport,
+  vectorizeUpload,
   getRiskHistory,
   getRoads,
   getOsmRoads,
@@ -1283,6 +1285,7 @@ export default function App() {
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState("");
   const [uploadError, setUploadError] = useState("");
+  const [vectorStatus, setVectorStatus] = useState("");
   const [riskHistory, setRiskHistory] = useState([]);
   const [expandedRiskId, setExpandedRiskId] = useState(null);
 
@@ -1708,6 +1711,31 @@ export default function App() {
       setAiError(`Ошибка загрузки: ${error.message}`);
     } finally {
       setIsLoading(false);
+    }
+  }
+
+  async function handleVectorizeSnapshot() {
+    if (!lastUploadedSnapshot?.id || !lastUploadedSnapshot.geo_bounds) return;
+    setVectorStatus("Векторизация маски…");
+    try {
+      const result = await vectorizeUpload(token, lastUploadedSnapshot.id, "road");
+      setVectorStatus(`Создано векторных объектов: ${result.features?.length || 0}. Статус: проверка.`);
+    } catch (error) {
+      setVectorStatus(`Векторизация недоступна: ${error.message}`);
+    }
+  }
+
+  async function handleDownloadVectors(format) {
+    try {
+      const blob = await downloadVectorExport(token, { format, objectType: "road", reviewStatus: "review" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = format === "shp" ? "spacevision-roads.zip" : "spacevision-roads.osm";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setVectorStatus(`Экспорт недоступен: ${error.message}`);
     }
   }
 
@@ -2336,16 +2364,28 @@ export default function App() {
                   </div>
                 )}
                 {lastUploadedSnapshot?.geo_bounds && (
-                  <button
-                    className="btn-primary btn-sm"
-                    onClick={() => {
-                      setMapSnapshotId(lastUploadedSnapshot.id);
-                      goTo("map");
-                    }}
-                  >
-                    <MapIcon size={15} /> Показать маску дорог на карте
-                  </button>
+                  <div className="status-actions">
+                    <button
+                      className="btn-primary btn-sm"
+                      onClick={() => {
+                        setMapSnapshotId(lastUploadedSnapshot.id);
+                        goTo("map");
+                      }}
+                    >
+                      <MapIcon size={15} /> Показать маску дорог на карте
+                    </button>
+                    <button className="btn-ghost btn-sm" onClick={handleVectorizeSnapshot}>
+                      Векторизовать дороги
+                    </button>
+                    <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("shp")}>
+                      Скачать SHP
+                    </button>
+                    <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("osm")}>
+                      Скачать OSM
+                    </button>
+                  </div>
                 )}
+                {vectorStatus && <p className="status">{vectorStatus}</p>}
                 <button
                   className="btn-ghost btn-sm"
                   onClick={() => {

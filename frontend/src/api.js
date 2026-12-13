@@ -305,6 +305,15 @@ export function vectorOverlayUrl(uploadId, reviewStatus = "approved") {
   return `${API_URL}/uploads/${uploadId}/vector-overlay?review_status=${encodeURIComponent(reviewStatus)}`;
 }
 
+export async function downloadVectorExport(token, options = {}) {
+  const { url } = vectorExportUrl(token, options);
+  const response = await fetchWithTimeout(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  }, 120000);
+  if (!response.ok) return parseResponse(response);
+  return response.blob();
+}
+
 export async function getRegions(token) {
   const response = await fetchWithTimeout(`${API_URL}/regions`, {
     headers: { Authorization: `Bearer ${token}` },
