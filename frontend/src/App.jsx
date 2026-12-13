@@ -41,6 +41,7 @@ import {
   getPointRisk,
   getRegions,
   getFireStations,
+  getActiveFires,
   getThematicLayer,
   getRiskHistory,
   getRoads,
@@ -1256,6 +1257,7 @@ export default function App() {
   const [selectedRegionId, setSelectedRegionId] = useState("");
   const [fireStations, setFireStations] = useState([]);
   const [stationsError, setStationsError] = useState("");
+  const [activeFires, setActiveFires] = useState([]);
 
   const [roads, setRoads] = useState(null);
   const [roadsError, setRoadsError] = useState("");
@@ -1434,6 +1436,19 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, [token, activeTab]);
+
+  useEffect(() => {
+    if (!token || activeTab !== "map") return undefined;
+    let cancelled = false;
+    getActiveFires(token)
+      .then((items) => {
+        if (!cancelled) setActiveFires(Array.isArray(items) ? items : []);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveFires([]);
+      });
+    return () => { cancelled = true; };
   }, [token, activeTab]);
 
   useEffect(() => {
@@ -1941,6 +1956,16 @@ export default function App() {
                     {showWater && water?.features?.length > 0 && (
                       <GeoJSON data={water} pathOptions={{ color: "#2563eb", weight: 1.5, fillColor: "#60a5fa", fillOpacity: 0.35 }} />
                     )}
+                    {activeFires.filter((fire) => fire.lat != null && fire.lon != null).map((fire) => (
+                      <Marker key={`fire-${fire.id}`} position={[fire.lat, fire.lon]}>
+                        <Popup>
+                          <strong>Активный пожар #{fire.id}</strong><br />
+                          Статус: {fire.status}<br />
+                          Площадь: {fire.area_ha != null ? `${fire.area_ha} га` : "нет данных"}<br />
+                          Обнаружен: {formatDate(fire.detected_at)}
+                        </Popup>
+                      </Marker>
+                    ))}
                     {fireStations.filter((station) => station.lat != null && station.lon != null).map((station) => (
                       <Marker key={station.id} position={[station.lat, station.lon]}>
                         <Popup>

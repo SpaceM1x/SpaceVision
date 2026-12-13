@@ -247,6 +247,14 @@ export async function forecastFireSpread(token, payload) {
   return parseResponse(response);
 }
 
+export async function getActiveFires(token, status = "active") {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const response = await fetchWithTimeout(`${API_URL}/fires/active${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseResponse(response);
+}
+
 export async function vectorizeUpload(token, uploadId, objectType = "road") {
   const response = await fetchWithTimeout(
     `${API_URL}/uploads/${uploadId}/vectorize?object_type=${encodeURIComponent(objectType)}`,
