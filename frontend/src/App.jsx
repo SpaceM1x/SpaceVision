@@ -42,6 +42,7 @@ import {
   getRegions,
   getFireStations,
   getActiveFires,
+  getHistoricalFires,
   getThematicLayer,
   getRiskHistory,
   getRoads,
@@ -1258,6 +1259,8 @@ export default function App() {
   const [fireStations, setFireStations] = useState([]);
   const [stationsError, setStationsError] = useState("");
   const [activeFires, setActiveFires] = useState([]);
+  const [historicalFires, setHistoricalFires] = useState(null);
+  const [showHistoricalFires, setShowHistoricalFires] = useState(false);
 
   const [roads, setRoads] = useState(null);
   const [roadsError, setRoadsError] = useState("");
@@ -1437,6 +1440,17 @@ export default function App() {
       cancelled = true;
     };
   }, [token, activeTab]);
+
+  useEffect(() => {
+    if (!token || activeTab !== "map" || historicalFires) return undefined;
+    let cancelled = false;
+    getHistoricalFires(token).then((data) => {
+      if (!cancelled) setHistoricalFires(data);
+    }).catch(() => {
+      if (!cancelled) setHistoricalFires(null);
+    });
+    return () => { cancelled = true; };
+  }, [token, activeTab, historicalFires]);
 
   useEffect(() => {
     if (!token || activeTab !== "map") return undefined;
@@ -1861,6 +1875,10 @@ export default function App() {
                   Водоёмы
                 </label>
                 <label>
+                  <input type="checkbox" checked={showHistoricalFires} onChange={(event) => setShowHistoricalFires(event.target.checked)} />
+                  Исторические пожары
+                </label>
+                <label>
                   Маска дорог на карте{" "}
                   <select
                     value={mapSnapshotId ?? ""}
@@ -1966,6 +1984,18 @@ export default function App() {
                         </Popup>
                       </Marker>
                     ))}
+                    {showHistoricalFires && historicalFires?.features?.length > 0 && (
+                      <GeoJSON
+                        data={historicalFires}
+                        pointToLayer={(_feature, latlng) => L.circleMarker(latlng, {
+                          radius: 3,
+                          color: "#b91c1c",
+                          fillColor: "#ef4444",
+                          fillOpacity: 0.65,
+                          weight: 1,
+                        })}
+                      />
+                    )}
                     {fireStations.filter((station) => station.lat != null && station.lon != null).map((station) => (
                       <Marker key={station.id} position={[station.lat, station.lon]}>
                         <Popup>

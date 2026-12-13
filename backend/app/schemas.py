@@ -17,6 +17,14 @@ class LoginResponse(BaseModel):
     station_id: int | None = None
 
 
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    role: str = "regional"
+    region_id: int | None = None
+    station_id: int | None = None
+
+
 class RegionCreate(BaseModel):
     name: str
     code: str | None = None

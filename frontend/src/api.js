@@ -255,6 +255,13 @@ export async function getActiveFires(token, status = "active") {
   return parseResponse(response);
 }
 
+export async function getHistoricalFires(token) {
+  const response = await fetchWithTimeout(`${API_URL}/fires/historical/geojson`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }, 60000);
+  return parseResponse(response);
+}
+
 export async function vectorizeUpload(token, uploadId, objectType = "road") {
   const response = await fetchWithTimeout(
     `${API_URL}/uploads/${uploadId}/vectorize?object_type=${encodeURIComponent(objectType)}`,

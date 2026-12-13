@@ -111,6 +111,7 @@ from .schemas import (
     RegionOut,
     StationCreate,
     StationOut,
+    UserCreate,
 )
 from .vectorize import VectorizationError, vectorize_mask
 
@@ -655,6 +656,31 @@ def fires_statistics_endpoint(current_user: User = Depends(get_current_user)) ->
     return fire_statistics()
 
 
+@app.get("/fires/historical/geojson")
+def historical_fires_geojson(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Expose the real ISDM registry points without converting them to fake risk."""
+    del current_user
+    try:
+        frame = load_fire_registry()
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Исторический реестр недоступен: {error}") from error
+    features = []
+    for row in frame.itertuples():
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [float(row.lon), float(row.lat)]},
+            "properties": {
+                "date": row.date.isoformat(),
+                "year": int(row.date.year),
+                "area_ha": float(row.area_ha) if row.area_ha == row.area_ha else None,
+                "source": "ISDM",
+            },
+        })
+    return {"type": "FeatureCollection", "features": features, "source": "ISDM"}
+
+
 @app.get("/weather/fire-danger")
 def fire_weather_endpoint(
     lat: float,
@@ -736,6 +762,90 @@ def create_fire_incident(
         "area_ha": incident.area_ha,
         "description": incident.description,
     }
+
+
+@app.get("/admin/users")
+def admin_list_users(
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    del current_user
+    return [
+        {
+            "id": item.id,
+            "username": item.username,
+            "role": item.role,
+            "region_id": item.region_id,
+            "station_id": item.station_id,
+        }
+        for item in db.query(User).order_by(User.username).all()
+    ]
+
+
+@app.post("/admin/users")
+def admin_create_user(
+    payload: UserCreate,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    if payload.role not in {"admin", "regional", "lsp", "viewer"}:
+        raise HTTPException(status_code=422, detail="Недопустимая роль.")
+    if db.query(User).filter(User.username == payload.username).first():
+        raise HTTPException(status_code=409, detail="Пользователь уже существует.")
+    if payload.role in {"regional", "lsp"} and payload.region_id is None:
+        raise HTTPException(status_code=422, detail="Для этой роли нужен region_id.")
+    if payload.role == "lsp" and payload.station_id is None:
+        raise HTTPException(status_code=422, detail="Для роли ЛСП нужен station_id.")
+    user = User(
+        username=payload.username.strip(),
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        region_id=payload.region_id,
+        station_id=payload.station_id,
+    )
+    db.add(user)
+    db.flush()
+    _write_audit(db, current_user, "create", "user", user.id)
+    db.commit()
+    return {"id": user.id, "username": user.username, "role": user.role}
+
+
+@app.delete("/admin/users/{user_id}")
+def admin_delete_user(
+    user_id: int,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден.")
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Нельзя удалить собственную учётную запись.")
+    db.delete(user)
+    _write_audit(db, current_user, "delete", "user", user_id)
+    db.commit()
+    return {"deleted": user_id}
+
+
+@app.get("/admin/audit")
+def admin_audit(
+    limit: int = Query(100, ge=1, le=1000),
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    del current_user
+    return [
+        {
+            "id": item.id,
+            "username": item.username,
+            "action": item.action,
+            "entity": item.entity,
+            "entity_id": item.entity_id,
+            "details": item.details,
+            "created_at": item.created_at,
+        }
+        for item in db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit).all()
+    ]
 
 
 @app.get("/fires/active")
