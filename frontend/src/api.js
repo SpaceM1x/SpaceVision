@@ -282,6 +282,19 @@ export async function getVectors(token, filters = {}) {
   return parseResponse(response);
 }
 
+export async function runThematicSegmentation(token, uploadId, options = {}) {
+  const params = new URLSearchParams({
+    include_water: String(options.includeWater !== false),
+    include_built_up: String(options.includeBuiltUp !== false),
+  });
+  const response = await fetchWithTimeout(
+    `${API_URL}/uploads/${uploadId}/thematic-segmentation?${params}`,
+    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+    600000
+  );
+  return parseResponse(response);
+}
+
 export async function getThematicCapabilities(token, uploadId) {
   const response = await fetchWithTimeout(`${API_URL}/uploads/${uploadId}/thematic-capabilities`, {
     headers: { Authorization: `Bearer ${token}` },

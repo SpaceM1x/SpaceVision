@@ -46,6 +46,7 @@ import {
   getThematicLayer,
   downloadVectorExport,
   vectorizeUpload,
+  runThematicSegmentation,
   getRiskHistory,
   getRoads,
   getOsmRoads,
@@ -1725,6 +1726,19 @@ export default function App() {
     }
   }
 
+  async function handleThematicSegmentation() {
+    if (!lastUploadedSnapshot?.id) return;
+    setVectorStatus("Загрузка моделей воды и застройки, затем распознавание…");
+    try {
+      const result = await runThematicSegmentation(token, lastUploadedSnapshot.id);
+      setVectorStatus(
+        `Тематические классы обработаны. Векторных объектов: ${result.vector_features || 0}.`
+      );
+    } catch (error) {
+      setVectorStatus(`Тематическое распознавание недоступно: ${error.message}`);
+    }
+  }
+
   async function handleDownloadVectors(format) {
     try {
       const blob = await downloadVectorExport(token, { format, objectType: "road", reviewStatus: "review" });
@@ -2376,6 +2390,9 @@ export default function App() {
                     </button>
                     <button className="btn-ghost btn-sm" onClick={handleVectorizeSnapshot}>
                       Векторизовать дороги
+                    </button>
+                    <button className="btn-ghost btn-sm" onClick={handleThematicSegmentation}>
+                      Распознать воду и застройку
                     </button>
                     <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("shp")}>
                       Скачать SHP

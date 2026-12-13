@@ -115,6 +115,7 @@ from .schemas import (
 )
 from .vectorize import VectorizationError, vectorize_mask
 from .vector_export import build_colored_overlay, export_osm_xml, export_shapefile
+from .thematic_inference import ThematicInferenceError, run_thematic_segmentation, model_status as thematic_model_status
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
 
@@ -1588,16 +1589,95 @@ def thematic_capabilities(
         raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
     return {
         "road": {"available": True, "model": "OpenEarthMap road segmentation"},
-        "water": {
-            "available": False,
-            "reason": "В репозитории нет подключённой multi-class модели водных объектов.",
-        },
-        "settlement": {
-            "available": False,
-            "reason": "В репозитории нет подключённой multi-class модели населённых пунктов.",
-        },
+        **thematic_model_status(),
         "manual_review_required": True,
     }
+
+
+@app.post("/uploads/{upload_id}/thematic-segmentation")
+def thematic_segmentation(
+    upload_id: int,
+    include_water: bool = True,
+    include_built_up: bool = True,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
+        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    try:
+        outputs = run_thematic_segmentation(
+            Path(upload.file_path),
+            PREDICTION_DIR,
+            include_water=include_water,
+            include_built_up=include_built_up,
+        )
+    except ThematicInferenceError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    response = {
+        "upload_id": upload.id,
+        "models": thematic_model_status(),
+        "overlay_url": f"/uploads/{upload.id}/thematic-overlay",
+        "masks": {},
+        "vector_features": 0,
+    }
+    for label in ("water", "settlement"):
+        path = outputs.get(f"{label}_mask")
+        if not path:
+            continue
+        response["masks"][label] = f"/uploads/{upload.id}/thematic-mask/{label}"
+        if None not in (upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east):
+            try:
+                geojson = vectorize_mask(
+                    path,
+                    [upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east],
+                    object_type=label,
+                )
+                for feature in geojson["features"]:
+                    db_feature = VectorFeature(
+                        upload_id=upload.id,
+                        object_type=label,
+                        source="thematic_segmentation",
+                        geometry_json=json.dumps(feature["geometry"], ensure_ascii=False),
+                        review_status="review",
+                    )
+                    db.add(db_feature)
+                    response["vector_features"] += 1
+            except VectorizationError:
+                # The image result is still useful without georeferencing; the
+                # API reports it as a mask-only result rather than inventing coordinates.
+                pass
+    _write_audit(db, current_user, "thematic_segmentation", "upload", upload.id)
+    db.commit()
+    return response
+
+
+@app.get("/uploads/{upload_id}/thematic-overlay")
+def thematic_overlay(upload_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
+        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_thematic_overlay.png"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Тематический оверлей не найден.")
+    return FileResponse(path, media_type="image/png")
+
+
+@app.get("/uploads/{upload_id}/thematic-mask/{label}")
+def thematic_mask(upload_id: int, label: Literal["water", "settlement"], current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
+        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_{label}_mask.png"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Тематическая маска не найдена.")
+    return FileResponse(path, media_type="image/png")
 
 
 @app.get("/vectors/geojson")

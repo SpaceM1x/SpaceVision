@@ -26,8 +26,8 @@ def vectorize_mask(
     segmentation model produces a road footprint, not a centerline. The
     original mask is retained and the generated result is marked ``review``.
     """
-    if object_type not in {"road", "water"}:
-        raise VectorizationError("Поддерживаются типы road и water.")
+    if object_type not in {"road", "water", "settlement"}:
+        raise VectorizationError("Поддерживаются типы road, water и settlement.")
     if len(bounds) != 4 or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
         raise VectorizationError("Некорректная геопривязка снимка.")
     if not mask_path.exists():
