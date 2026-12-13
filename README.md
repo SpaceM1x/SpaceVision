@@ -105,6 +105,9 @@ SQLite-схемы без удаления данных, RBAC и управлен
 - `GET /vectors/export?format=shp|osm&review_status=approved` — выгрузка
   проверенных объектов в ZIP Shapefile или OSM XML. OSM-файл содержит `fixme`
   и не публикуется автоматически.
+- `GET /uploads/{id}/vector-overlay` — цветной PNG-оверлей проверенных
+  объектов поверх геопривязанного снимка: дороги красные, вода синяя,
+  населённые пункты оранжевые.
 
 Текущая модель OpenEarthMap распознаёт только дороги. API
 `/uploads/{id}/thematic-capabilities` явно сообщает, что вода и населённые

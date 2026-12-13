@@ -94,3 +94,45 @@ def export_osm_xml(features: list[Any], destination: Path) -> Path:
         encoding="utf-8",
     )
     return destination
+
+
+def build_colored_overlay(
+    image_path: Path,
+    features: list[Any],
+    bounds: list[float],
+    destination: Path,
+) -> Path:
+    """Render reviewed classes on a transparent image in snapshot coordinates."""
+    from PIL import Image, ImageDraw
+    from shapely.geometry import shape
+
+    image = Image.open(image_path).convert("RGBA")
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    south, west, north, east = bounds
+    colors = {
+        "road": (220, 38, 38, 190),
+        "water": (37, 99, 235, 170),
+        "settlement": (234, 88, 12, 180),
+    }
+
+    def pixel(lon: float, lat: float) -> tuple[int, int]:
+        return (
+            round((lon - west) / (east - west) * (image.width - 1)),
+            round((north - lat) / (north - south) * (image.height - 1)),
+        )
+
+    for item in features:
+        geometry = shape(json.loads(item.geometry_json))
+        color = colors.get(item.object_type, (124, 58, 237, 170))
+        parts = list(geometry.geoms) if geometry.geom_type.startswith("Multi") else [geometry]
+        for part in parts:
+            if geometry.geom_type.endswith("Polygon"):
+                points = [pixel(lon, lat) for lon, lat in part.exterior.coords]
+                draw.polygon(points, fill=color)
+            elif geometry.geom_type.endswith("LineString"):
+                points = [pixel(lon, lat) for lon, lat in part.coords]
+                draw.line(points, fill=color, width=max(2, image.width // 800))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    overlay.save(destination)
+    return destination

@@ -114,7 +114,7 @@ from .schemas import (
     UserCreate,
 )
 from .vectorize import VectorizationError, vectorize_mask
-from .vector_export import export_osm_xml, export_shapefile
+from .vector_export import build_colored_overlay, export_osm_xml, export_shapefile
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
 
@@ -1663,6 +1663,35 @@ def export_vectors(
     except (ValueError, OSError) as error:
         raise HTTPException(status_code=500, detail=f"Ошибка экспорта: {error}") from error
     return FileResponse(destination, media_type=media_type, filename=destination.name)
+
+
+@app.get("/uploads/{upload_id}/vector-overlay")
+def vector_overlay(
+    upload_id: int,
+    review_status: Literal["review", "approved", "rejected"] = "approved",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
+        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    bounds = [upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east]
+    if None in bounds:
+        raise HTTPException(status_code=422, detail="Для оверлея нужна геопривязка снимка.")
+    items = db.query(VectorFeature).filter(
+        VectorFeature.upload_id == upload_id,
+        VectorFeature.review_status == review_status,
+    ).all()
+    if not items:
+        raise HTTPException(status_code=404, detail="Нет векторных объектов для оверлея.")
+    destination = PREDICTION_DIR / f"{Path(upload.file_path).stem}_vectors.png"
+    try:
+        build_colored_overlay(Path(upload.file_path), items, bounds, destination)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail=f"Ошибка построения оверлея: {error}") from error
+    return FileResponse(destination, media_type="image/png")
 
 
 @app.post("/vectors/{feature_id}/review")
