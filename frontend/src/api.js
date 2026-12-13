@@ -282,6 +282,25 @@ export async function getVectors(token, filters = {}) {
   return parseResponse(response);
 }
 
+export async function getThematicCapabilities(token, uploadId) {
+  const response = await fetchWithTimeout(`${API_URL}/uploads/${uploadId}/thematic-capabilities`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseResponse(response);
+}
+
+export function vectorExportUrl(token, options = {}) {
+  const params = new URLSearchParams({
+    format: options.format || "shp",
+    review_status: options.reviewStatus || "approved",
+  });
+  if (options.objectType) params.set("object_type", options.objectType);
+  return {
+    url: `${API_URL}/vectors/export?${params}`,
+    token,
+  };
+}
+
 export async function getRegions(token) {
   const response = await fetchWithTimeout(`${API_URL}/regions`, {
     headers: { Authorization: `Bearer ${token}` },

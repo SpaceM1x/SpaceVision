@@ -114,6 +114,7 @@ from .schemas import (
     UserCreate,
 )
 from .vectorize import VectorizationError, vectorize_mask
+from .vector_export import export_osm_xml, export_shapefile
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
 
@@ -1538,6 +1539,14 @@ def vectorize_upload(
         raise HTTPException(status_code=404, detail="Снимок не найден.")
     if current_user.role != "admin" and upload.uploaded_by != current_user.username:
         raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    if object_type != "road":
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Текущая нейросетевая модель поддерживает только дороги. "
+                "Подключите multi-class segmentation-модель для water/settlement."
+            ),
+        )
     if None in (upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east):
         raise HTTPException(status_code=422, detail="Для векторизации нужна геопривязка GeoTIFF.")
     mask_path, _ = _prediction_paths(upload)
@@ -1564,6 +1573,31 @@ def vectorize_upload(
     _write_audit(db, current_user, "vectorize", "upload", upload.id)
     db.commit()
     return result
+
+
+@app.get("/uploads/{upload_id}/thematic-capabilities")
+def thematic_capabilities(
+    upload_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
+        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
+    return {
+        "road": {"available": True, "model": "OpenEarthMap road segmentation"},
+        "water": {
+            "available": False,
+            "reason": "В репозитории нет подключённой multi-class модели водных объектов.",
+        },
+        "settlement": {
+            "available": False,
+            "reason": "В репозитории нет подключённой multi-class модели населённых пунктов.",
+        },
+        "manual_review_required": True,
+    }
 
 
 @app.get("/vectors/geojson")
@@ -1598,6 +1632,37 @@ def list_vectors(
             },
         })
     return {"type": "FeatureCollection", "features": features, "source": "neural_segmentation"}
+
+
+@app.get("/vectors/export")
+def export_vectors(
+    format: Literal["shp", "osm"] = "shp",
+    object_type: Literal["road", "water", "settlement"] | None = None,
+    review_status: Literal["review", "approved", "rejected"] = "approved",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    query = db.query(VectorFeature).join(Upload, VectorFeature.upload_id == Upload.id)
+    if current_user.role != "admin":
+        query = query.filter(Upload.uploaded_by == current_user.username)
+    query = query.filter(VectorFeature.review_status == review_status)
+    if object_type:
+        query = query.filter(VectorFeature.object_type == object_type)
+    items = query.order_by(VectorFeature.id).all()
+    if not items:
+        raise HTTPException(status_code=404, detail="Нет объектов с указанным статусом проверки.")
+    suffix = "zip" if format == "shp" else "osm"
+    destination = PREDICTION_DIR / f"vectors_{object_type or 'all'}_{review_status}.{suffix}"
+    try:
+        if format == "shp":
+            export_shapefile(items, destination, object_type or "spacevision")
+            media_type = "application/zip"
+        else:
+            export_osm_xml(items, destination)
+            media_type = "application/xml"
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=500, detail=f"Ошибка экспорта: {error}") from error
+    return FileResponse(destination, media_type=media_type, filename=destination.name)
 
 
 @app.post("/vectors/{feature_id}/review")
