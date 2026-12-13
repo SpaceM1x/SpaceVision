@@ -94,6 +94,33 @@ class VectorFeature(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class FireIncident(Base):
+    __tablename__ = "fire_incidents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    region_id: Mapped[int | None] = mapped_column(ForeignKey("regions.id"), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(30), default="active", index=True)
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    detected_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    area_ha: Mapped[float | None] = mapped_column(Float, nullable=True)
+    geometry_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SpreadForecast(Base):
+    __tablename__ = "spread_forecasts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("fire_incidents.id"), index=True)
+    payload_json: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(String(100), default="elliptical_screening_model")
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class Upload(Base):
     __tablename__ = "uploads"
 

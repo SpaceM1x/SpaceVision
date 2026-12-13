@@ -59,7 +59,9 @@ from .models import (
     Employee,
     Equipment,
     FireStation,
+    FireIncident,
     Region,
+    SpreadForecast,
     Upload,
     User,
     VectorFeature,
@@ -690,6 +692,116 @@ def fire_spread_endpoint(
         )
     except (KeyError, TypeError, ValueError) as error:
         raise HTTPException(status_code=422, detail=f"Некорректные параметры прогноза: {error}") from error
+
+
+@app.post("/fires/active")
+def create_fire_incident(
+    payload: dict,
+    current_user: User = Depends(require_roles("admin", "regional", "lsp")),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        lat, lon = float(payload["lat"]), float(payload["lon"])
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("координаты вне диапазона")
+        region_id = payload.get("region_id")
+        if current_user.role != "admin" and region_id != current_user.region_id:
+            raise PermissionError("регион недоступен")
+        incident = FireIncident(
+            region_id=int(region_id) if region_id is not None else current_user.region_id,
+            status=str(payload.get("status", "active")),
+            lat=lat,
+            lon=lon,
+            area_ha=float(payload["area_ha"]) if payload.get("area_ha") is not None else None,
+            geometry_json=json.dumps(payload["geometry"]) if payload.get("geometry") else None,
+            description=str(payload.get("description", ""))[:2000],
+            created_by=current_user.username,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=f"Некорректные данные пожара: {error}") from error
+    db.add(incident)
+    db.flush()
+    _write_audit(db, current_user, "create", "fire_incident", incident.id)
+    db.commit()
+    db.refresh(incident)
+    return {
+        "id": incident.id,
+        "region_id": incident.region_id,
+        "status": incident.status,
+        "lat": incident.lat,
+        "lon": incident.lon,
+        "detected_at": incident.detected_at,
+        "area_ha": incident.area_ha,
+        "description": incident.description,
+    }
+
+
+@app.get("/fires/active")
+def list_fire_incidents(
+    status: str | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    query = db.query(FireIncident).order_by(FireIncident.detected_at.desc())
+    allowed = _scope_region_ids(current_user)
+    if allowed is not None:
+        query = query.filter(FireIncident.region_id.in_(allowed)) if allowed else query.filter(False)
+    if status:
+        query = query.filter(FireIncident.status == status)
+    return [
+        {
+            "id": item.id,
+            "region_id": item.region_id,
+            "status": item.status,
+            "lat": item.lat,
+            "lon": item.lon,
+            "detected_at": item.detected_at,
+            "area_ha": item.area_ha,
+            "geometry": json.loads(item.geometry_json) if item.geometry_json else None,
+            "description": item.description,
+        }
+        for item in query.all()
+    ]
+
+
+@app.post("/fires/active/{incident_id}/spread")
+def create_incident_forecast(
+    incident_id: int,
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    incident = db.query(FireIncident).filter(FireIncident.id == incident_id).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Пожар не найден.")
+    if current_user.role != "admin" and incident.region_id != current_user.region_id:
+        raise HTTPException(status_code=403, detail="Пожар находится в недоступном регионе.")
+    try:
+        result = forecast_spread(
+            lat=incident.lat,
+            lon=incident.lon,
+            horizons_hours=[float(value) for value in payload.get("horizons_hours", [6, 12, 24])],
+            wind_speed_mps=float(payload.get("wind_speed_mps", 0)),
+            wind_direction_deg=float(payload.get("wind_direction_deg", 0)),
+            temperature_c=float(payload["temperature_c"]) if payload.get("temperature_c") is not None else None,
+            humidity_pct=float(payload["humidity_pct"]) if payload.get("humidity_pct") is not None else None,
+            fuel_factor=float(payload.get("fuel_factor", 1.0)),
+        )
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=f"Некорректные параметры прогноза: {error}") from error
+    forecast = SpreadForecast(
+        incident_id=incident.id,
+        payload_json=json.dumps(result, ensure_ascii=False),
+        created_by=current_user.username,
+    )
+    db.add(forecast)
+    db.flush()
+    _write_audit(db, current_user, "create", "spread_forecast", forecast.id)
+    db.commit()
+    result["forecast_id"] = forecast.id
+    return result
 
 
 @app.get("/roads/osm/geojson")
