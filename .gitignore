@@ -6,6 +6,8 @@ backend/data/
 __pycache__/
 *.pyc
 dev-server.log
+backend-server.log
+frontend-server.log
 
 # GIS data — user-provided road shapefiles (keep the README)
 gis/roads/*
