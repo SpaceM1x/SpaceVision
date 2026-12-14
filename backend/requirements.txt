@@ -25,5 +25,6 @@ Pillow
 transformers==4.50.3
 safetensors
 huggingface_hub
+onnxruntime
 # Optional thematic water model (loaded only by /thematic-segmentation).
 tensorflow-cpu>=2.15

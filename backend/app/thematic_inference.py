@@ -15,7 +15,11 @@ from PIL import Image
 
 BUILDING_MODEL_ID = os.environ.get(
     "BUILDING_SEGMENTATION_MODEL_ID",
-    "mipedro1/segformer-buildings-segmentation",
+    "geobase/building-footprint-segmentation",
+)
+BUILDING_MODEL_FILE = os.environ.get(
+    "BUILDING_SEGMENTATION_MODEL_FILE",
+    "onnx/model.onnx",
 )
 WATER_MODEL_ID = os.environ.get(
     "WATER_SEGMENTATION_MODEL_ID",
@@ -39,7 +43,7 @@ def model_status() -> dict[str, Any]:
             "available": True,
             "loaded": _building is not None,
             "semantic": "built_up_proxy",
-            "license": "MIT",
+            "license": "not specified",
         },
         "water": {
             "model_id": WATER_MODEL_ID,
@@ -58,7 +62,7 @@ def _tensorflow_available() -> bool:
         return False
 
 
-def _load_building() -> tuple[Any, Any, Any]:
+def _load_building() -> Any:
     global _building
     if _building is not None:
         return _building
@@ -66,17 +70,14 @@ def _load_building() -> tuple[Any, Any, Any]:
         if _building is not None:
             return _building
         try:
-            import torch
-            from transformers import AutoImageProcessor, SegformerForSemanticSegmentation
+            from huggingface_hub import hf_hub_download
+            import onnxruntime as ort
 
-            device = torch.device(
-                THEMATIC_DEVICE or ("cuda" if torch.cuda.is_available() else "cpu")
-            )
-            processor = AutoImageProcessor.from_pretrained(BUILDING_MODEL_ID)
-            model = SegformerForSemanticSegmentation.from_pretrained(BUILDING_MODEL_ID)
-            model.to(device)
-            model.eval()
-            _building = (processor, model, device)
+            model_path = hf_hub_download(BUILDING_MODEL_ID, BUILDING_MODEL_FILE)
+            providers = ["CPUExecutionProvider"]
+            if THEMATIC_DEVICE.lower() in {"cuda", "gpu"}:
+                providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            _building = ort.InferenceSession(model_path, providers=providers)
             return _building
         except Exception as error:
             raise ThematicInferenceError(
@@ -106,21 +107,18 @@ def _load_water() -> Any:
 
 
 def _building_mask(image: Image.Image) -> np.ndarray:
-    import torch
-    import torch.nn.functional as functional
-
-    processor, model, device = _load_building()
-    inputs = processor(images=image, return_tensors="pt")
-    inputs = {key: value.to(device) for key, value in inputs.items()}
-    with torch.inference_mode():
-        logits = model(**inputs).logits
-        logits = functional.interpolate(
-            logits, size=(image.height, image.width), mode="bilinear", align_corners=False
-        )
-        # Binary building models generally expose foreground as class 1.
-        index = 1 if logits.shape[1] > 1 else 0
-        mask = logits.softmax(dim=1)[0, index].cpu().numpy()
-    return mask >= float(os.environ.get("BUILDING_SEGMENTATION_THRESHOLD", "0.5"))
+    session = _load_building()
+    size = 256
+    values = np.asarray(image.resize((size, size))).astype("float32") / 255.0
+    input_name = session.get_inputs()[0].name
+    output = np.asarray(session.run(None, {input_name: values[None, ...]})[0])
+    values = output[0, ..., 0] if output.ndim == 4 else output[0]
+    mask = Image.fromarray((values >= float(
+        os.environ.get("BUILDING_SEGMENTATION_THRESHOLD", "0.5")
+    )).astype("uint8") * 255).resize(
+        (image.width, image.height), Image.Resampling.NEAREST
+    )
+    return np.asarray(mask) > 0
 
 
 def _water_mask(image: Image.Image, multispectral: np.ndarray | None = None) -> np.ndarray:

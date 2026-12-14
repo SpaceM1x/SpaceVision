@@ -116,8 +116,8 @@ SQLite-схемы без удаления данных, RBAC и управлен
 `/uploads/{id}/thematic-capabilities` явно сообщает, что вода и населённые
 пункты теперь обрабатываются отдельным лениво загружаемым контуром:
 
-- `mipedro1/segformer-buildings-segmentation` (MIT, Transformers) — здания как
-  прокси застроенной/населённой территории;
+- `geobase/building-footprint-segmentation` (ONNX, около 45 МБ) — building
+  footprints; здания как прокси застроенной/населённой территории;
 - `losoy123/waternet_water_segmentation` (Keras, RGB, лицензия не указана в
   карточке модели) — водная маска. Для Sentinel-2 можно заменить через
   `WATER_SEGMENTATION_MODEL_ID` и `WATER_SEGMENTATION_MODEL_FILE`.
