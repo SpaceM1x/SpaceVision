@@ -257,9 +257,6 @@ export async function getActiveFires(token, status = "active") {
 
 export async function getHistoricalFires(token, options = {}) {
   const params = new URLSearchParams({ limit: String(options.limit ?? 1000) });
-  if (options.yearFrom) params.set("year_from", String(options.yearFrom));
-  if (options.yearTo) params.set("year_to", String(options.yearTo));
-  if (options.minAreaHa) params.set("min_area_ha", String(options.minAreaHa));
   const response = await fetchWithTimeout(`${API_URL}/fires/historical/geojson?${params}`, {
     headers: { Authorization: `Bearer ${token}` },
   }, 60000);
@@ -283,19 +280,6 @@ export async function getVectors(token, filters = {}) {
   const response = await fetchWithTimeout(`${API_URL}/vectors/geojson?${params}`, {
     headers: { Authorization: `Bearer ${token}` },
   }, 30000);
-  return parseResponse(response);
-}
-
-export async function runThematicSegmentation(token, uploadId, options = {}) {
-  const params = new URLSearchParams({
-    include_water: String(options.includeWater !== false),
-    include_built_up: String(options.includeBuiltUp !== false),
-  });
-  const response = await fetchWithTimeout(
-    `${API_URL}/uploads/${uploadId}/thematic-segmentation?${params}`,
-    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
-    600000
-  );
   return parseResponse(response);
 }
 

@@ -46,7 +46,6 @@ import {
   getThematicLayer,
   downloadVectorExport,
   vectorizeUpload,
-  runThematicSegmentation,
   getRiskHistory,
   getRoads,
   getOsmRoads,
@@ -1264,9 +1263,6 @@ export default function App() {
   const [activeFires, setActiveFires] = useState([]);
   const [historicalFires, setHistoricalFires] = useState(null);
   const [showHistoricalFires, setShowHistoricalFires] = useState(false);
-  const [fireYearFrom, setFireYearFrom] = useState("");
-  const [fireYearTo, setFireYearTo] = useState("");
-  const [fireMinArea, setFireMinArea] = useState("");
 
   const [roads, setRoads] = useState(null);
   const [roadsError, setRoadsError] = useState("");
@@ -1451,18 +1447,13 @@ export default function App() {
   useEffect(() => {
     if (!token || activeTab !== "map" || historicalFires) return undefined;
     let cancelled = false;
-    getHistoricalFires(token, {
-      yearFrom: fireYearFrom,
-      yearTo: fireYearTo,
-      minAreaHa: fireMinArea,
-      limit: 1000,
-    }).then((data) => {
+    getHistoricalFires(token).then((data) => {
       if (!cancelled) setHistoricalFires(data);
     }).catch(() => {
       if (!cancelled) setHistoricalFires(null);
     });
     return () => { cancelled = true; };
-  }, [token, activeTab, fireYearFrom, fireYearTo, fireMinArea]);
+  }, [token, activeTab, historicalFires]);
 
   useEffect(() => {
     if (!token || activeTab !== "map") return undefined;
@@ -1747,19 +1738,6 @@ export default function App() {
     }
   }
 
-  async function handleThematicSegmentation() {
-    if (!lastUploadedSnapshot?.id) return;
-    setVectorStatus("Загрузка моделей воды и застройки, затем распознавание…");
-    try {
-      const result = await runThematicSegmentation(token, lastUploadedSnapshot.id);
-      setVectorStatus(
-        `Тематические классы обработаны. Векторных объектов: ${result.vector_features || 0}.`
-      );
-    } catch (error) {
-      setVectorStatus(`Тематическое распознавание недоступно: ${error.message}`);
-    }
-  }
-
   async function handleDownloadVectors(format) {
     try {
       const blob = await downloadVectorExport(token, { format, objectType: "road", reviewStatus: "review" });
@@ -1933,22 +1911,10 @@ export default function App() {
                   Исторические пожары
                 </label>
                 {showHistoricalFires && (
-                  <div className="fire-filters">
-                    <span className="muted">ISDM-Рослесхоз, исторические наблюдения:</span>
-                    <input type="number" placeholder="Год от" value={fireYearFrom} onChange={(event) => {
-                      setFireYearFrom(event.target.value);
-                      setHistoricalFires(null);
-                    }} />
-                    <input type="number" placeholder="Год до" value={fireYearTo} onChange={(event) => {
-                      setFireYearTo(event.target.value);
-                      setHistoricalFires(null);
-                    }} />
-                    <input type="number" min="0" placeholder="Площадь от, га" value={fireMinArea} onChange={(event) => {
-                      setFireMinArea(event.target.value);
-                      setHistoricalFires(null);
-                    }} />
-                    <span className="muted">до 1000 точек на карте; не текущие пожары</span>
-                  </div>
+                  <span className="muted">
+                    ISDM-Рослесхоз: годовые исторические наблюдения, не текущие пожары.
+                    На карте показываются последние 1000 точек; полный реестр используется в аналитике.
+                  </span>
                 )}
                 <label>
                   Маска дорог на карте{" "}
@@ -2427,27 +2393,6 @@ export default function App() {
                     <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("osm")}>
                       Скачать OSM
                     </button>
-                  </div>
-                )}
-                {lastUploadedSnapshot?.id && (
-                  <div className="snapshot-preview">
-                    <figure>
-                      <figcaption>Комбинированный оверлей: красный — дороги, синий — вода, оранжевый — застройка</figcaption>
-                      <img
-                        src={`${API_URL}/uploads/${lastUploadedSnapshot.id}/segmentation-overlay`}
-                        alt="Комбинированный оверлей сегментации"
-                      />
-                    </figure>
-                    {["road", "water", "settlement"].map((label) => (
-                      <figure key={label}>
-                        <figcaption>Маска: {label}</figcaption>
-                        <img
-                          src={`${API_URL}/uploads/${lastUploadedSnapshot.id}/segmentation-mask/${label}`}
-                          alt={`Маска ${label}`}
-                          onError={(event) => { event.currentTarget.style.display = "none"; }}
-                        />
-                      </figure>
-                    ))}
                   </div>
                 )}
                 {vectorStatus && <p className="status">{vectorStatus}</p>}

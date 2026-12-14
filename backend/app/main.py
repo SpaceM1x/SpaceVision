@@ -115,12 +115,6 @@ from .schemas import (
 )
 from .vectorize import VectorizationError, vectorize_mask
 from .vector_export import build_colored_overlay, export_osm_xml, export_shapefile
-from .thematic_inference import (
-    ThematicInferenceError,
-    build_combined_segmentation_overlay,
-    run_thematic_segmentation,
-    model_status as thematic_model_status,
-)
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
 
@@ -181,7 +175,6 @@ def serialize_upload(upload: Upload) -> UploadOut:
         overlay_url=overlay_url,
         geo_bounds=geo_bounds,
         roads_overlay_url=roads_overlay_url,
-        multispectral_available=bool(upload.source_file_path and Path(upload.source_file_path).exists()),
     )
 
 
@@ -666,10 +659,6 @@ def fires_statistics_endpoint(current_user: User = Depends(get_current_user)) ->
 
 @app.get("/fires/historical/geojson")
 def historical_fires_geojson(
-    year_from: int | None = Query(None, ge=1900, le=2100),
-    year_to: int | None = Query(None, ge=1900, le=2100),
-    min_area_ha: float | None = Query(None, ge=0),
-    limit: int = Query(10000, ge=1, le=100000),
     current_user: User = Depends(get_current_user),
 ) -> dict:
     """Expose the real ISDM registry points without converting them to fake risk."""
@@ -678,18 +667,6 @@ def historical_fires_geojson(
         frame = load_fire_registry()
     except Exception as error:
         raise HTTPException(status_code=503, detail=f"Исторический реестр недоступен: {error}") from error
-    source_years = (
-        [int(frame["date"].dt.year.min()), int(frame["date"].dt.year.max())]
-        if not frame.empty else None
-    )
-    source_count = len(frame)
-    if year_from is not None:
-        frame = frame[frame["date"].dt.year >= year_from]
-    if year_to is not None:
-        frame = frame[frame["date"].dt.year <= year_to]
-    if min_area_ha is not None:
-        frame = frame[frame["area_ha"].fillna(0) >= min_area_ha]
-    frame = frame.sort_values("date", ascending=False).head(limit)
     features = []
     for row in frame.itertuples():
         features.append({
@@ -700,23 +677,9 @@ def historical_fires_geojson(
                 "year": int(row.date.year),
                 "area_ha": float(row.area_ha) if row.area_ha == row.area_ha else None,
                 "source": "ISDM",
-                "dataset": "ISDM-Рослесхоз, годовые XLS",
             },
         })
-    return {
-        "type": "FeatureCollection",
-        "features": features,
-        "source": "ISDM",
-        "metadata": {
-            "description": "Зарегистрированные наблюдения пожаров из годовых реестров ISDM.",
-            "period": [int(frame["date"].dt.year.min()), int(frame["date"].dt.year.max())] if not frame.empty else None,
-            "count": len(features),
-            "source_period": source_years,
-            "source_count": source_count,
-            "filters": {"year_from": year_from, "year_to": year_to, "min_area_ha": min_area_ha, "limit": limit},
-            "warning": "Точки относятся к историческим наблюдениям и не являются текущими пожарами или прогнозом.",
-        },
-    }
+    return {"type": "FeatureCollection", "features": features, "source": "ISDM"}
 
 
 @app.get("/weather/fire-danger")
@@ -1465,17 +1428,16 @@ async def create_upload(
     title = (title or "").strip() or Path(file.filename).stem
     content = await file.read()
     stem = uuid4().hex
-    source_destination = UPLOAD_DIR / f"{stem}{extension}"
-    source_destination.write_bytes(content)
-    destination = source_destination
+    destination = UPLOAD_DIR / f"{stem}{extension}"
+    destination.write_bytes(content)
     geo_bounds = None
     if extension in TIFF_EXTENSIONS:
         # U-Net works on RGB PNG; the TIFF georeference is stored with the upload.
         png_path = UPLOAD_DIR / f"{stem}.png"
         try:
-            geo_bounds = convert_tiff_snapshot(source_destination, png_path)
+            geo_bounds = convert_tiff_snapshot(destination, png_path)
         except SnapshotError as error:
-            source_destination.unlink(missing_ok=True)
+            destination.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(error)) from error
         destination = png_path
     try:
@@ -1495,7 +1457,6 @@ async def create_upload(
     upload = Upload(
         title=title,
         file_path=str(destination),
-        source_file_path=str(source_destination) if source_destination != destination else None,
         tile_z=parsed_tile_z,
         tile_x=parsed_tile_x,
         tile_y=parsed_tile_y,
@@ -1627,150 +1588,16 @@ def thematic_capabilities(
         raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
     return {
         "road": {"available": True, "model": "OpenEarthMap road segmentation"},
-        **thematic_model_status(),
+        "water": {
+            "available": False,
+            "reason": "В репозитории нет подключённой multi-class модели водных объектов.",
+        },
+        "settlement": {
+            "available": False,
+            "reason": "В репозитории нет подключённой multi-class модели населённых пунктов.",
+        },
         "manual_review_required": True,
     }
-
-
-@app.post("/uploads/{upload_id}/thematic-segmentation")
-def thematic_segmentation(
-    upload_id: int,
-    include_water: bool = True,
-    include_built_up: bool = True,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict:
-    upload = db.query(Upload).filter(Upload.id == upload_id).first()
-    if not upload:
-        raise HTTPException(status_code=404, detail="Снимок не найден.")
-    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
-        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
-    multispectral = None
-    if upload.source_file_path and Path(upload.source_file_path).exists():
-        try:
-            import rasterio
-
-            with rasterio.open(upload.source_file_path) as source:
-                if source.count == 12:
-                    multispectral = source.read().transpose(1, 2, 0)
-        except Exception:
-            multispectral = None
-    try:
-        outputs = run_thematic_segmentation(
-            Path(upload.file_path),
-            PREDICTION_DIR,
-            include_water=include_water,
-            include_built_up=include_built_up,
-            multispectral=multispectral,
-        )
-    except ThematicInferenceError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    response = {
-        "upload_id": upload.id,
-        "models": thematic_model_status(),
-        "overlay_url": f"/uploads/{upload.id}/segmentation-overlay",
-        "masks": {
-            "road": f"/uploads/{upload.id}/segmentation-mask/road"
-            if _prediction_paths(upload)[0].exists() else None,
-        },
-        "vector_features": 0,
-        "errors": outputs.get("errors", {}),
-    }
-    for label in ("water", "settlement"):
-        path = outputs.get(f"{label}_mask")
-        if not path:
-            continue
-        response["masks"][label] = f"/uploads/{upload.id}/segmentation-mask/{label}"
-        if None not in (upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east):
-            try:
-                geojson = vectorize_mask(
-                    path,
-                    [upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east],
-                    object_type=label,
-                )
-                for feature in geojson["features"]:
-                    db_feature = VectorFeature(
-                        upload_id=upload.id,
-                        object_type=label,
-                        source="thematic_segmentation",
-                        geometry_json=json.dumps(feature["geometry"], ensure_ascii=False),
-                        review_status="review",
-                    )
-                    db.add(db_feature)
-                    response["vector_features"] += 1
-            except VectorizationError:
-                # The image result is still useful without georeferencing; the
-                # API reports it as a mask-only result rather than inventing coordinates.
-                pass
-    _write_audit(db, current_user, "thematic_segmentation", "upload", upload.id)
-    db.commit()
-    combined_path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_segmentation_overlay.png"
-    build_combined_segmentation_overlay(
-        Path(upload.file_path),
-        {
-            "road": _prediction_paths(upload)[0],
-            "water": PREDICTION_DIR / f"{Path(upload.file_path).stem}_water_mask.png",
-            "settlement": PREDICTION_DIR / f"{Path(upload.file_path).stem}_settlement_mask.png",
-        },
-        combined_path,
-    )
-    return response
-
-
-@app.get("/uploads/{upload_id}/segmentation-overlay")
-def segmentation_overlay(upload_id: int, db: Session = Depends(get_db)):
-    upload = db.query(Upload).filter(Upload.id == upload_id).first()
-    if not upload:
-        raise HTTPException(status_code=404, detail="Снимок не найден.")
-    path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_segmentation_overlay.png"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Комбинированный оверлей не найден.")
-    return FileResponse(path, media_type="image/png")
-
-
-@app.get("/uploads/{upload_id}/segmentation-mask/{label}")
-def segmentation_mask(
-    upload_id: int,
-    label: Literal["road", "water", "settlement"],
-    db: Session = Depends(get_db),
-):
-    upload = db.query(Upload).filter(Upload.id == upload_id).first()
-    if not upload:
-        raise HTTPException(status_code=404, detail="Снимок не найден.")
-    mask_path = (
-        _prediction_paths(upload)[0]
-        if label == "road"
-        else PREDICTION_DIR / f"{Path(upload.file_path).stem}_{label}_mask.png"
-    )
-    if not mask_path.exists():
-        raise HTTPException(status_code=404, detail=f"Маска класса {label} не найдена.")
-    return FileResponse(mask_path, media_type="image/png")
-
-
-@app.get("/uploads/{upload_id}/thematic-overlay")
-def thematic_overlay(upload_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    upload = db.query(Upload).filter(Upload.id == upload_id).first()
-    if not upload:
-        raise HTTPException(status_code=404, detail="Снимок не найден.")
-    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
-        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
-    path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_thematic_overlay.png"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Тематический оверлей не найден.")
-    return FileResponse(path, media_type="image/png")
-
-
-@app.get("/uploads/{upload_id}/thematic-mask/{label}")
-def thematic_mask(upload_id: int, label: Literal["water", "settlement"], current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    upload = db.query(Upload).filter(Upload.id == upload_id).first()
-    if not upload:
-        raise HTTPException(status_code=404, detail="Снимок не найден.")
-    if current_user.role != "admin" and upload.uploaded_by != current_user.username:
-        raise HTTPException(status_code=403, detail="Снимок принадлежит другому пользователю.")
-    path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_{label}_mask.png"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Тематическая маска не найдена.")
-    return FileResponse(path, media_type="image/png")
 
 
 @app.get("/vectors/geojson")
