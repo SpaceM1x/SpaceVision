@@ -1892,15 +1892,6 @@ export default function App() {
                     измеряются по слоям карты, затем рассчитывается вероятность.
                   </p>
                 </div>
-                <label className="map-region-select">
-                  Регион
-                  <select value={selectedRegionId} onChange={(event) => setSelectedRegionId(event.target.value)}>
-                    {!regions.length && <option value="">Нет доступных регионов</option>}
-                    {regions.map((region) => (
-                      <option key={region.id} value={region.id}>{region.name}</option>
-                    ))}
-                  </select>
-                </label>
                 <div className="layer-switcher">
                   <button
                     className={baseLayer === "scheme" ? "layer-btn active" : "layer-btn"}
