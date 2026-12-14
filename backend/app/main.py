@@ -115,7 +115,12 @@ from .schemas import (
 )
 from .vectorize import VectorizationError, vectorize_mask
 from .vector_export import build_colored_overlay, export_osm_xml, export_shapefile
-from .thematic_inference import ThematicInferenceError, run_thematic_segmentation, model_status as thematic_model_status
+from .thematic_inference import (
+    ThematicInferenceError,
+    build_combined_segmentation_overlay,
+    run_thematic_segmentation,
+    model_status as thematic_model_status,
+)
 
 app = FastAPI(title="SpaceVision API (AI + SHP)")
 
@@ -1663,8 +1668,11 @@ def thematic_segmentation(
     response = {
         "upload_id": upload.id,
         "models": thematic_model_status(),
-        "overlay_url": f"/uploads/{upload.id}/thematic-overlay",
-        "masks": {},
+        "overlay_url": f"/uploads/{upload.id}/segmentation-overlay",
+        "masks": {
+            "road": f"/uploads/{upload.id}/segmentation-mask/road"
+            if _prediction_paths(upload)[0].exists() else None,
+        },
         "vector_features": 0,
         "errors": outputs.get("errors", {}),
     }
@@ -1672,7 +1680,7 @@ def thematic_segmentation(
         path = outputs.get(f"{label}_mask")
         if not path:
             continue
-        response["masks"][label] = f"/uploads/{upload.id}/thematic-mask/{label}"
+        response["masks"][label] = f"/uploads/{upload.id}/segmentation-mask/{label}"
         if None not in (upload.geo_south, upload.geo_west, upload.geo_north, upload.geo_east):
             try:
                 geojson = vectorize_mask(
@@ -1696,7 +1704,47 @@ def thematic_segmentation(
                 pass
     _write_audit(db, current_user, "thematic_segmentation", "upload", upload.id)
     db.commit()
+    combined_path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_segmentation_overlay.png"
+    build_combined_segmentation_overlay(
+        Path(upload.file_path),
+        {
+            "road": _prediction_paths(upload)[0],
+            "water": PREDICTION_DIR / f"{Path(upload.file_path).stem}_water_mask.png",
+            "settlement": PREDICTION_DIR / f"{Path(upload.file_path).stem}_settlement_mask.png",
+        },
+        combined_path,
+    )
     return response
+
+
+@app.get("/uploads/{upload_id}/segmentation-overlay")
+def segmentation_overlay(upload_id: int, db: Session = Depends(get_db)):
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    path = PREDICTION_DIR / f"{Path(upload.file_path).stem}_segmentation_overlay.png"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Комбинированный оверлей не найден.")
+    return FileResponse(path, media_type="image/png")
+
+
+@app.get("/uploads/{upload_id}/segmentation-mask/{label}")
+def segmentation_mask(
+    upload_id: int,
+    label: Literal["road", "water", "settlement"],
+    db: Session = Depends(get_db),
+):
+    upload = db.query(Upload).filter(Upload.id == upload_id).first()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Снимок не найден.")
+    mask_path = (
+        _prediction_paths(upload)[0]
+        if label == "road"
+        else PREDICTION_DIR / f"{Path(upload.file_path).stem}_{label}_mask.png"
+    )
+    if not mask_path.exists():
+        raise HTTPException(status_code=404, detail=f"Маска класса {label} не найдена.")
+    return FileResponse(mask_path, media_type="image/png")
 
 
 @app.get("/uploads/{upload_id}/thematic-overlay")

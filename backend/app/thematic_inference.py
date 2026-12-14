@@ -191,3 +191,27 @@ def run_thematic_segmentation(
     outputs["overlay"] = overlay_path
     outputs["errors"] = errors
     return outputs
+
+
+def build_combined_segmentation_overlay(
+    image_path: Path,
+    mask_paths: dict[str, Path],
+    destination: Path,
+) -> Path:
+    """Render all available segmentation masks in one color-coded overlay."""
+    image = Image.open(image_path).convert("RGB")
+    base = np.asarray(image).copy()
+    colors = {
+        "road": np.array([255, 0, 0]),
+        "water": np.array([0, 100, 255]),
+        "settlement": np.array([255, 130, 0]),
+    }
+    for label, path in mask_paths.items():
+        if not path.exists() or label not in colors:
+            continue
+        mask = Image.open(path).convert("L").resize(image.size, Image.Resampling.NEAREST)
+        active = np.asarray(mask) > 0
+        base[active] = (0.55 * base[active] + 0.45 * colors[label]).astype("uint8")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(base, mode="RGB").save(destination)
+    return destination

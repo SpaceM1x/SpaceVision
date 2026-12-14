@@ -108,6 +108,9 @@ SQLite-схемы без удаления данных, RBAC и управлен
 - `GET /uploads/{id}/vector-overlay` — цветной PNG-оверлей проверенных
   объектов поверх геопривязанного снимка: дороги красные, вода синяя,
   населённые пункты оранжевые.
+- `GET /uploads/{id}/segmentation-overlay` и
+  `GET /uploads/{id}/segmentation-mask/{road|water|settlement}` — единый
+  оверлей и отдельные маски всех доступных классов.
 
 Текущая модель OpenEarthMap распознаёт только дороги. API
 `/uploads/{id}/thematic-capabilities` явно сообщает, что вода и населённые
