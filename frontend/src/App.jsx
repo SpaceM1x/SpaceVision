@@ -1703,19 +1703,6 @@ export default function App() {
           : "Снимок загружен."
       );
       setLastUploadedSnapshot(uploaded || null);
-      if (uploaded?.id) {
-        try {
-          const thematic = await runThematicSegmentation(token, uploaded.id);
-          const errors = Object.values(thematic.errors || {});
-          setAiStatus(
-            errors.length
-              ? `Дороги и доступные тематические классы распознаны. Ограничения: ${errors.join(" ")}`
-              : "Дороги, вода и застройка распознаны."
-          );
-        } catch (thematicError) {
-          setAiStatus(`Дороги распознаны. Тематические классы недоступны: ${thematicError.message}`);
-        }
-      }
       setFile(null);
       setTileForm({ title: "" });
       await loadUploads();
@@ -2350,7 +2337,7 @@ export default function App() {
                   />
                   <p className="muted">Файлы TIFF или GeoTIFF.</p>
                   <button type="submit" disabled={!canUpload || isLoading}>
-                     {isLoading ? "Распознавание всех классов…" : "Распознать всё"}
+                     {isLoading ? "Распознавание дорог…" : "Распознать дороги"}
                   </button>
                 </form>
                 {aiStatus && <Alert type="success">{aiStatus}</Alert>}
