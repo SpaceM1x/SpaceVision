@@ -19,8 +19,9 @@ BUILDING_MODEL_ID = os.environ.get(
 )
 WATER_MODEL_ID = os.environ.get(
     "WATER_SEGMENTATION_MODEL_ID",
-    "M-Montasser/Satellite_Water_Segmentation",
+    "losoy123/waternet_water_segmentation",
 )
+WATER_MODEL_FILENAME = os.environ.get("WATER_SEGMENTATION_MODEL_FILE", "waternet_model.keras")
 THEMATIC_DEVICE = os.environ.get("THEMATIC_MODEL_DEVICE", "").strip()
 _building: tuple[Any, Any, Any] | None = None
 _water: Any = None
@@ -44,7 +45,7 @@ def model_status() -> dict[str, Any]:
             "model_id": WATER_MODEL_ID,
             "available": _water is not None or _tensorflow_available(),
             "loaded": _water is not None,
-            "license": "MIT",
+            "license": "not specified",
         },
     }
 
@@ -94,7 +95,7 @@ def _load_water() -> Any:
             import tensorflow as tf
             from huggingface_hub import hf_hub_download
 
-            path = hf_hub_download(WATER_MODEL_ID, "water_segmentation_model.h5")
+            path = hf_hub_download(WATER_MODEL_ID, WATER_MODEL_FILENAME)
             _water = tf.keras.models.load_model(path, compile=False)
             return _water
         except Exception as error:
@@ -123,22 +124,23 @@ def _building_mask(image: Image.Image) -> np.ndarray:
 
 
 def _water_mask(image: Image.Image, multispectral: np.ndarray | None = None) -> np.ndarray:
-    # The published model was trained on 12-band Sentinel-2 tensors. The
-    # current upload pipeline intentionally produces RGB PNGs, so do not pad
-    # or duplicate channels: that would create a false scientific result.
-    if multispectral is None or multispectral.shape[-1] != 12:
-        raise ThematicInferenceError(
-            "Водная модель ожидает 12 каналов Sentinel-2; передан RGB-снимок."
-        )
     model = _load_water()
     size = int(os.environ.get("WATER_MODEL_INPUT_SIZE", "256"))
-    normalized = []
-    for band in range(multispectral.shape[-1]):
-        values = multispectral[..., band].astype("float32")
-        low, high = np.percentile(values, [2, 98])
-        values = np.clip((values - low) / max(high - low, 1e-6), 0, 1)
-        normalized.append(np.asarray(Image.fromarray(values).resize((size, size))))
-    bands = np.stack(normalized, axis=-1).astype("float32")
+    expected_channels = int(model.input_shape[-1])
+    if expected_channels == 3:
+        bands = np.asarray(image.resize((size, size))).astype("float32") / 255.0
+    elif multispectral is not None and multispectral.shape[-1] == expected_channels:
+        normalized = []
+        for band in range(multispectral.shape[-1]):
+            values = multispectral[..., band].astype("float32")
+            low, high = np.percentile(values, [2, 98])
+            values = np.clip((values - low) / max(high - low, 1e-6), 0, 1)
+            normalized.append(np.asarray(Image.fromarray(values).resize((size, size))))
+        bands = np.stack(normalized, axis=-1).astype("float32")
+    else:
+        raise ThematicInferenceError(
+            f"Водная модель ожидает {expected_channels} каналов, доступный снимок не подходит."
+        )
     output = np.asarray(model.predict(bands[None, ...], verbose=0))
     values = output[0]
     if values.ndim == 3 and values.shape[-1] > 1:

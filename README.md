@@ -118,9 +118,11 @@ SQLite-схемы без удаления данных, RBAC и управлен
 
 - `mipedro1/segformer-buildings-segmentation` (MIT, Transformers) — здания как
   прокси застроенной/населённой территории;
-- `M-Montasser/Satellite_Water_Segmentation` (MIT, Keras) — водная маска.
+- `losoy123/waternet_water_segmentation` (Keras, RGB, лицензия не указана в
+  карточке модели) — водная маска. Для Sentinel-2 можно заменить через
+  `WATER_SEGMENTATION_MODEL_ID` и `WATER_SEGMENTATION_MODEL_FILE`.
 
-Запуск: кнопка **«Распознать воду и застройку»** после загрузки GeoTIFF.
+Запуск: кнопка **«Распознать всё»** после загрузки GeoTIFF.
 Для водной модели требуется `tensorflow-cpu`; веса скачиваются только при
 первом запуске. Результат всегда помечен как `review`, а застройка не
 выдаётся за административную границу населённого пункта.
