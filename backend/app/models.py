@@ -127,6 +127,7 @@ class Upload(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     title: Mapped[str] = mapped_column(String(200))
     file_path: Mapped[str] = mapped_column(String(500))
+    source_file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     tile_z: Mapped[int] = mapped_column(Integer, index=True)
     tile_x: Mapped[int] = mapped_column(Integer, index=True)
     tile_y: Mapped[int] = mapped_column(Integer, index=True)

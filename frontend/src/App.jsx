@@ -1704,6 +1704,19 @@ export default function App() {
           : "Снимок загружен."
       );
       setLastUploadedSnapshot(uploaded || null);
+      if (uploaded?.id) {
+        try {
+          const thematic = await runThematicSegmentation(token, uploaded.id);
+          const errors = Object.values(thematic.errors || {});
+          setAiStatus(
+            errors.length
+              ? `Дороги и доступные тематические классы распознаны. Ограничения: ${errors.join(" ")}`
+              : "Дороги, вода и застройка распознаны."
+          );
+        } catch (thematicError) {
+          setAiStatus(`Дороги распознаны. Тематические классы недоступны: ${thematicError.message}`);
+        }
+      }
       setFile(null);
       setTileForm({ title: "" });
       await loadUploads();
@@ -1920,6 +1933,12 @@ export default function App() {
                   <input type="checkbox" checked={showHistoricalFires} onChange={(event) => setShowHistoricalFires(event.target.checked)} />
                   Исторические пожары
                 </label>
+                {showHistoricalFires && (
+                  <span className="muted">
+                    ISDM-Рослесхоз: годовые исторические наблюдения, не текущие пожары.
+                    На карте показываются последние 1000 точек; полный реестр используется в аналитике.
+                  </span>
+                )}
                 <label>
                   Маска дорог на карте{" "}
                   <select
@@ -2354,7 +2373,7 @@ export default function App() {
                   />
                   <p className="muted">Файлы TIFF или GeoTIFF.</p>
                   <button type="submit" disabled={!canUpload || isLoading}>
-                    {isLoading ? "Распознавание…" : "Распознать дороги"}
+                     {isLoading ? "Распознавание всех классов…" : "Распознать всё"}
                   </button>
                 </form>
                 {aiStatus && <Alert type="success">{aiStatus}</Alert>}
@@ -2390,9 +2409,6 @@ export default function App() {
                     </button>
                     <button className="btn-ghost btn-sm" onClick={handleVectorizeSnapshot}>
                       Векторизовать дороги
-                    </button>
-                    <button className="btn-ghost btn-sm" onClick={handleThematicSegmentation}>
-                      Распознать воду и застройку
                     </button>
                     <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("shp")}>
                       Скачать SHP

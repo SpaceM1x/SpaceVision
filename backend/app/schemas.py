@@ -138,6 +138,7 @@ class UploadOut(BaseModel):
     # [south, west, north, east] in WGS84, the order Leaflet expects after pairing.
     geo_bounds: list[float] | None = None
     roads_overlay_url: str | None = None
+    multispectral_available: bool = False
 
     class Config:
         from_attributes = True

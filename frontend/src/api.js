@@ -255,8 +255,9 @@ export async function getActiveFires(token, status = "active") {
   return parseResponse(response);
 }
 
-export async function getHistoricalFires(token) {
-  const response = await fetchWithTimeout(`${API_URL}/fires/historical/geojson`, {
+export async function getHistoricalFires(token, options = {}) {
+  const params = new URLSearchParams({ limit: String(options.limit ?? 1000) });
+  const response = await fetchWithTimeout(`${API_URL}/fires/historical/geojson?${params}`, {
     headers: { Authorization: `Bearer ${token}` },
   }, 60000);
   return parseResponse(response);

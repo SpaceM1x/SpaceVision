@@ -122,11 +122,24 @@ def _building_mask(image: Image.Image) -> np.ndarray:
     return mask >= float(os.environ.get("BUILDING_SEGMENTATION_THRESHOLD", "0.5"))
 
 
-def _water_mask(image: Image.Image) -> np.ndarray:
+def _water_mask(image: Image.Image, multispectral: np.ndarray | None = None) -> np.ndarray:
+    # The published model was trained on 12-band Sentinel-2 tensors. The
+    # current upload pipeline intentionally produces RGB PNGs, so do not pad
+    # or duplicate channels: that would create a false scientific result.
+    if multispectral is None or multispectral.shape[-1] != 12:
+        raise ThematicInferenceError(
+            "Водная модель ожидает 12 каналов Sentinel-2; передан RGB-снимок."
+        )
     model = _load_water()
     size = int(os.environ.get("WATER_MODEL_INPUT_SIZE", "256"))
-    resized = np.asarray(image.resize((size, size))).astype("float32") / 255.0
-    output = np.asarray(model.predict(resized[None, ...], verbose=0))
+    normalized = []
+    for band in range(multispectral.shape[-1]):
+        values = multispectral[..., band].astype("float32")
+        low, high = np.percentile(values, [2, 98])
+        values = np.clip((values - low) / max(high - low, 1e-6), 0, 1)
+        normalized.append(np.asarray(Image.fromarray(values).resize((size, size))))
+    bands = np.stack(normalized, axis=-1).astype("float32")
+    output = np.asarray(model.predict(bands[None, ...], verbose=0))
     values = output[0]
     if values.ndim == 3 and values.shape[-1] > 1:
         values = values[..., -1]
@@ -144,16 +157,24 @@ def run_thematic_segmentation(
     *,
     include_water: bool = True,
     include_built_up: bool = True,
-) -> dict[str, Path]:
+    multispectral: np.ndarray | None = None,
+) -> dict[str, Any]:
     image = Image.open(image_path).convert("RGB")
     image_rgb = np.asarray(image)
     masks: dict[str, np.ndarray] = {}
+    errors: dict[str, str] = {}
     if include_built_up:
-        masks["settlement"] = _building_mask(image)
+        try:
+            masks["settlement"] = _building_mask(image)
+        except Exception as error:
+            errors["settlement"] = str(error)
     if include_water:
-        masks["water"] = _water_mask(image)
+        try:
+            masks["water"] = _water_mask(image, multispectral)
+        except Exception as error:
+            errors["water"] = str(error)
     if not masks:
-        raise ThematicInferenceError("Не выбран ни один тематический класс.")
+        raise ThematicInferenceError("; ".join(f"{key}: {value}" for key, value in errors.items()))
 
     prediction_dir.mkdir(parents=True, exist_ok=True)
     stem = image_path.stem
@@ -168,4 +189,5 @@ def run_thematic_segmentation(
     overlay_path = prediction_dir / f"{stem}_thematic_overlay.png"
     Image.fromarray(overlay, mode="RGB").save(overlay_path)
     outputs["overlay"] = overlay_path
+    outputs["errors"] = errors
     return outputs
