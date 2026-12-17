@@ -278,8 +278,25 @@ def _scope_region_ids(current_user: User) -> list[int] | None:
     return [current_user.region_id]
 
 
-def _write_audit(db: Session, user: User, action: str, entity: str, entity_id: int | None = None) -> None:
-    db.add(AuditLog(username=user.username, action=action, entity=entity, entity_id=entity_id))
+def _write_audit(
+    db: Session,
+    user: User,
+    action: str,
+    entity: str,
+    entity_id: int | None = None,
+    details: str | dict | None = None,
+) -> None:
+    if isinstance(details, dict):
+        details = json.dumps(details, ensure_ascii=False)
+    db.add(
+        AuditLog(
+            username=user.username,
+            action=action,
+            entity=entity,
+            entity_id=entity_id,
+            details=details,
+        )
+    )
 
 
 def _station_visible(station: FireStation, user: User) -> bool:
@@ -560,9 +577,9 @@ def roads_status(current_user: User = Depends(get_current_user)) -> dict:
 async def upload_roads(
     files: list[UploadFile] = File(...),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> dict:
     """Upload the roads shapefile (.shp/.shx/.dbf/.prj/.cpg)."""
-    del current_user
     if not files:
         raise HTTPException(status_code=400, detail="Файлы не загружены.")
 
@@ -595,13 +612,23 @@ async def upload_roads(
     except RoadDataError:
         invalidate_roads_cache()
 
+    _write_audit(
+        db,
+        current_user,
+        "upload",
+        "roads",
+        details={"files": saved, "shapefile": str(ROADS_SHP_PATH)},
+    )
+    db.commit()
     return {"uploaded": saved, "roads_shp": str(ROADS_SHP_PATH)}
 
 
 @app.delete("/roads")
-def clear_roads(current_user: User = Depends(get_current_user)) -> dict:
+def clear_roads(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
     """Delete the uploaded SHP road files."""
-    del current_user
     removed = []
     for ext in sorted(ALLOWED_ROAD_EXTENSIONS):
         candidate = ROADS_SHP_PATH.with_suffix(ext)
@@ -609,6 +636,8 @@ def clear_roads(current_user: User = Depends(get_current_user)) -> dict:
             candidate.unlink()
             removed.append(candidate.name)
     invalidate_roads_cache()
+    _write_audit(db, current_user, "delete", "roads", details={"files": removed})
+    db.commit()
     return {"removed": removed, "uploaded": False}
 
 
@@ -991,6 +1020,207 @@ def admin_audit(
         }
         for item in db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit).all()
     ]
+
+
+@app.get("/activity/history")
+def activity_history(
+    limit: int = Query(500, ge=1, le=2000),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """Unified, readable timeline of uploads, processing and risk calculations."""
+    audit_query = db.query(AuditLog)
+    upload_query = db.query(Upload)
+    risk_query = db.query(FireRiskRecord)
+    if current_user.role != "admin":
+        audit_query = audit_query.filter(AuditLog.username == current_user.username)
+        upload_query = upload_query.filter(Upload.uploaded_by == current_user.username)
+        risk_query = risk_query.filter(FireRiskRecord.username == current_user.username)
+
+    events: list[dict] = []
+    audited_snapshots: set[int] = set()
+    for item in audit_query.order_by(AuditLog.created_at.desc()).limit(limit).all():
+        if item.entity == "snapshot" and item.entity_id is not None:
+            audited_snapshots.add(item.entity_id)
+        try:
+            details = json.loads(item.details) if item.details else {}
+        except (TypeError, ValueError):
+            details = {"text": item.details}
+        titles = {
+            ("upload", "roads"): "Загружен SHP дорожной сети",
+            ("upload", "snapshot"): "Загружен GeoTIFF-снимок",
+            ("recognition", "roads"): "Распознаны дороги на снимке",
+            ("vectorize", "upload"): "Результат маски векторизован",
+            ("create", "fire_incident"): "Зарегистрирован активный пожар",
+            ("create", "spread_forecast"): "Рассчитан прогноз распространения",
+            ("delete", "user_data"): "Очищены загруженные данные пользователя",
+            ("review", "vector_feature"): "Проверен векторный объект",
+        }
+        title = titles.get((item.action, item.entity), f"{item.action}: {item.entity}")
+        events.append({
+            "id": f"audit-{item.id}",
+            "event_type": f"{item.action}:{item.entity}",
+            "title": title,
+            "created_at": item.created_at,
+            "username": item.username,
+            "entity_id": item.entity_id,
+            "details": details,
+        })
+
+    for item in upload_query.order_by(Upload.created_at.desc()).limit(limit).all():
+        if item.id in audited_snapshots:
+            continue
+        events.append({
+            "id": f"upload-{item.id}",
+            "event_type": "upload:snapshot",
+            "title": "Загружен снимок и распознаны дороги",
+            "created_at": item.created_at,
+            "username": item.uploaded_by,
+            "entity_id": item.id,
+            "details": {
+                "title": item.title,
+                "geo_bounds": [
+                    item.geo_south, item.geo_west, item.geo_north, item.geo_east
+                ] if item.geo_south is not None else None,
+                "mask_available": _prediction_paths(item)[0].exists(),
+                "overlay_available": _prediction_paths(item)[1].exists(),
+            },
+        })
+
+    for item in risk_query.order_by(FireRiskRecord.created_at.desc()).limit(limit).all():
+        events.append({
+            "id": f"risk-{item.id}",
+            "event_type": "calculation:fire_risk",
+            "title": "Рассчитан риск пожара",
+            "created_at": item.created_at,
+            "username": item.username,
+            "entity_id": item.id,
+            "details": {
+                "summary": item.summary,
+                "probability": item.fire_probability,
+                "risk_level": item.risk_level,
+                "coordinates": {"lat": item.lat, "lon": item.lon},
+                "explanation": item.explanation(),
+            },
+        })
+    if current_user.role == "admin" and ROADS_SHP_PATH.exists() and not audit_query.filter(
+        AuditLog.entity == "roads", AuditLog.action == "upload"
+    ).first():
+        try:
+            stat = ROADS_SHP_PATH.stat()
+            sidecars = [
+                ROADS_SHP_PATH.with_suffix(ext).name
+                for ext in sorted(ALLOWED_ROAD_EXTENSIONS)
+                if ROADS_SHP_PATH.with_suffix(ext).exists()
+            ]
+            events.append({
+                "id": "legacy-roads-layer",
+                "event_type": "upload:roads",
+                "title": "Дорожный SHP-слой (история загрузки не записывалась)",
+                "created_at": datetime.fromtimestamp(stat.st_mtime),
+                "username": "не записан",
+                "entity_id": None,
+                "details": {
+                    "files": sidecars,
+                    "path": str(ROADS_SHP_PATH),
+                    "note": "Слой создан до включения журнала событий; пользователь-загрузчик неизвестен.",
+                },
+            })
+        except OSError:
+            pass
+    events.sort(key=lambda event: event["created_at"], reverse=True)
+    return events[:limit]
+
+
+def _unlink_owned_file(path: str | Path | None, allowed_dir: Path) -> bool:
+    if not path:
+        return False
+    try:
+        candidate = Path(path).resolve()
+        if not candidate.is_relative_to(allowed_dir.resolve()):
+            return False
+        if not candidate.is_file():
+            return False
+        candidate.unlink(missing_ok=True)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+@app.delete("/account/data")
+def delete_own_uploaded_data(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Delete this account's uploads and derived data, preserving shared ISDM."""
+    username = current_user.username
+    uploads = db.query(Upload).filter(Upload.uploaded_by == username).all()
+    upload_ids = [item.id for item in uploads]
+    removed_files = 0
+    for item in uploads:
+        mask, overlay = _prediction_paths(item)
+        removed_files += int(_unlink_owned_file(item.file_path, UPLOAD_DIR))
+        removed_files += int(_unlink_owned_file(item.source_file_path, UPLOAD_DIR))
+        removed_files += int(_unlink_owned_file(mask, PREDICTION_DIR))
+        removed_files += int(_unlink_owned_file(overlay, PREDICTION_DIR))
+        removed_files += int(_unlink_owned_file(_roads_overlay_path(item), PREDICTION_DIR))
+        for generated in PREDICTION_DIR.glob(f"{Path(item.file_path).stem}_*"):
+            removed_files += int(_unlink_owned_file(generated, PREDICTION_DIR))
+    if upload_ids:
+        db.query(VectorFeature).filter(VectorFeature.upload_id.in_(upload_ids)).delete(synchronize_session=False)
+        db.query(Upload).filter(Upload.id.in_(upload_ids)).delete(synchronize_session=False)
+    risk_count = db.query(FireRiskRecord).filter(FireRiskRecord.username == username).delete(synchronize_session=False)
+
+    incident_ids = [
+        row[0] for row in db.query(FireIncident.id).filter(FireIncident.created_by == username).all()
+    ]
+    forecast_count = 0
+    if incident_ids:
+        forecast_count = db.query(SpreadForecast).filter(
+            SpreadForecast.incident_id.in_(incident_ids)
+        ).delete(synchronize_session=False)
+        db.query(FireIncident).filter(FireIncident.id.in_(incident_ids)).delete(synchronize_session=False)
+
+    roads_removed: list[str] = []
+    latest_roads_upload = (
+        db.query(AuditLog)
+        .filter(AuditLog.entity == "roads", AuditLog.action == "upload")
+        .order_by(AuditLog.created_at.desc())
+        .first()
+    )
+    if latest_roads_upload and latest_roads_upload.username == username:
+        for ext in sorted(ALLOWED_ROAD_EXTENSIONS):
+            candidate = ROADS_SHP_PATH.with_suffix(ext)
+            if candidate.exists():
+                candidate.unlink()
+                roads_removed.append(candidate.name)
+        invalidate_roads_cache()
+
+    db.query(AuditLog).filter(AuditLog.username == username).delete(synchronize_session=False)
+    _write_audit(
+        db,
+        current_user,
+        "delete",
+        "user_data",
+        details={
+            "uploads_removed": len(upload_ids),
+            "risk_records_removed": risk_count,
+            "incidents_removed": len(incident_ids),
+            "forecasts_removed": forecast_count,
+            "files_removed": removed_files,
+            "roads_layer_removed": roads_removed,
+        },
+    )
+    db.commit()
+    return {
+        "uploads_removed": len(upload_ids),
+        "risk_records_removed": risk_count,
+        "incidents_removed": len(incident_ids),
+        "forecasts_removed": forecast_count,
+        "files_removed": removed_files,
+        "roads_layer_removed": roads_removed,
+        "shared_or_external_data_preserved": ["ISDM", "OSM", "данные других пользователей"],
+    }
 
 
 @app.get("/fires/active")
@@ -1572,16 +1802,17 @@ async def create_upload(
     title = (title or "").strip() or Path(file.filename).stem
     content = await file.read()
     stem = uuid4().hex
-    destination = UPLOAD_DIR / f"{stem}{extension}"
-    destination.write_bytes(content)
+    source_destination = UPLOAD_DIR / f"{stem}{extension}"
+    source_destination.write_bytes(content)
+    destination = source_destination
     geo_bounds = None
     if extension in TIFF_EXTENSIONS:
         # U-Net works on RGB PNG; the TIFF georeference is stored with the upload.
         png_path = UPLOAD_DIR / f"{stem}.png"
         try:
-            geo_bounds = convert_tiff_snapshot(destination, png_path)
+            geo_bounds = convert_tiff_snapshot(source_destination, png_path)
         except SnapshotError as error:
-            destination.unlink(missing_ok=True)
+            source_destination.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(error)) from error
         destination = png_path
     try:
@@ -1601,6 +1832,7 @@ async def create_upload(
     upload = Upload(
         title=title,
         file_path=str(destination),
+        source_file_path=str(source_destination) if destination != source_destination else None,
         tile_z=parsed_tile_z,
         tile_x=parsed_tile_x,
         tile_y=parsed_tile_y,
@@ -1613,6 +1845,31 @@ async def create_upload(
     db.add(upload)
     db.commit()
     db.refresh(upload)
+    _write_audit(
+        db,
+        current_user,
+        "upload",
+        "snapshot",
+        upload.id,
+        {
+            "title": upload.title,
+            "filename": Path(file.filename).name,
+            "geo_bounds": geo_bounds,
+        },
+    )
+    _write_audit(
+        db,
+        current_user,
+        "recognition",
+        "roads",
+        upload.id,
+        {
+            "model": "OpenEarthMap road segmentation",
+            "mask": bool(_prediction_paths(upload)[0].exists()),
+            "overlay": bool(_prediction_paths(upload)[1].exists()),
+        },
+    )
+    db.commit()
     return serialize_upload(upload)
 
 

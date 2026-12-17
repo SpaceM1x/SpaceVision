@@ -7,6 +7,7 @@ import {
   BarChart3,
   BrainCircuit,
   CheckCircle2,
+  ChevronDown,
   Flame,
   History,
   Image as ImageIcon,
@@ -19,6 +20,7 @@ import {
   Menu,
   Route,
   ShieldCheck,
+  Trash2,
   Upload,
   UserRound,
   X,
@@ -49,6 +51,8 @@ import {
   downloadVectorExport,
   vectorizeUpload,
   getRiskHistory,
+  getActivityHistory,
+  clearMyUploadedData,
   getRoads,
   getOsmRoads,
   getRoadsStatus,
@@ -418,6 +422,41 @@ function MapClickHandler({ onClick }) {
   return null;
 }
 
+function ActivityEventCard({ event, expanded, onToggle }) {
+  const details = event.details || {};
+  const summary =
+    details.summary ||
+    details.title ||
+    (Array.isArray(details.files) ? details.files.join(", ") : "") ||
+    (details.model ? `Модель: ${details.model}` : "") ||
+    (details.text || "");
+  return (
+    <article className={`activity-event ${expanded ? "expanded" : ""}`}>
+      <button className="activity-event-head" onClick={onToggle} aria-expanded={expanded}>
+        <span className="activity-event-icon">
+          {event.event_type?.includes("fire") ? <Flame size={17} /> : <History size={17} />}
+        </span>
+        <span className="activity-event-main">
+          <strong>{event.title}</strong>
+          <span>{formatDate(event.created_at)} · {event.username}</span>
+          {summary && <small>{summary}</small>}
+        </span>
+        <ChevronDown size={17} className="activity-event-chevron" />
+      </button>
+      {expanded && (
+        <div className="activity-event-details">
+          <div className="activity-event-facts">
+            <span>Событие</span><strong>{event.event_type}</strong>
+            <span>Пользователь</span><strong>{event.username}</strong>
+            {event.entity_id != null && <><span>ID объекта</span><strong>{event.entity_id}</strong></>}
+          </div>
+          <pre>{JSON.stringify(details, null, 2)}</pre>
+        </div>
+      )}
+    </article>
+  );
+}
+
 function MapViewReporter({ onView }) {
   const map = useMap();
   useEffect(() => {
@@ -477,7 +516,13 @@ function RoadsFitBounds({ data }) {
   useEffect(() => {
     if (!data || !data.features || data.features.length === 0) return;
     const bounds = L.geoJSON(data).getBounds();
-    if (bounds.isValid()) map.fitBounds(bounds, { padding: [30, 30] });
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, {
+        padding: [14, 14],
+        maxZoom: 17,
+        animate: false,
+      });
+    }
   }, [data, map]);
   return null;
 }
@@ -1262,7 +1307,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [baseLayer, setBaseLayer] = useState("scheme");
   const [riskMethod, setRiskMethod] = useState("formula");
-  const [historyTab, setHistoryTab] = useState("risk");
+  const [historyTab, setHistoryTab] = useState("events");
 
   const [uploads, setUploads] = useState([]);
   const [analytics, setAnalytics] = useState(null);
@@ -1286,6 +1331,7 @@ export default function App() {
   const [historicalFires, setHistoricalFires] = useState(null);
   const [showHistoricalFires, setShowHistoricalFires] = useState(false);
   const [showHistoricalHeatmap, setShowHistoricalHeatmap] = useState(false);
+  const [mapFiltersOpen, setMapFiltersOpen] = useState(false);
   const [historicalHeatmap, setHistoricalHeatmap] = useState(null);
   const [mapViewport, setMapViewport] = useState({
     minLat: DEFAULT_CENTER[0] - 0.45,
@@ -1318,6 +1364,11 @@ export default function App() {
   const [uploadError, setUploadError] = useState("");
   const [vectorStatus, setVectorStatus] = useState("");
   const [riskHistory, setRiskHistory] = useState([]);
+  const [activityHistory, setActivityHistory] = useState([]);
+  const [expandedActivityId, setExpandedActivityId] = useState(null);
+  const [clearingUserData, setClearingUserData] = useState(false);
+  const [clearUserDataStatus, setClearUserDataStatus] = useState("");
+  const [clearUserDataError, setClearUserDataError] = useState("");
   const [expandedRiskId, setExpandedRiskId] = useState(null);
 
   const canUpload = Boolean(token);
@@ -1398,6 +1449,19 @@ export default function App() {
       setRiskHistory(Array.isArray(history) ? history : []);
     } catch {
       setRiskHistory([]);
+    }
+  }
+
+  async function loadActivityHistory() {
+    if (!token) {
+      setActivityHistory([]);
+      return;
+    }
+    try {
+      const events = await getActivityHistory(token);
+      setActivityHistory(Array.isArray(events) ? events : []);
+    } catch (error) {
+      setClearUserDataError(`Не удалось загрузить журнал: ${error.message}`);
     }
   }
 
@@ -1527,6 +1591,7 @@ export default function App() {
     loadUploads();
     loadAnalytics();
     loadRiskHistory();
+    loadActivityHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -1645,6 +1710,7 @@ export default function App() {
 
   function showRoadsOnMap() {
     // Refresh the layer so the map fits to the freshly uploaded geometry.
+    setMapSnapshotId(null);
     loadRoads();
     goTo("map");
   }
@@ -1716,6 +1782,7 @@ export default function App() {
       setUploadStatus(`Загружено: ${(result.uploaded || []).join(", ")}`);
       setUploadFiles([]);
       loadRoads();
+      loadActivityHistory();
     } catch (err) {
       setUploadError(err.message || "Ошибка загрузки.");
     } finally {
@@ -1732,6 +1799,7 @@ export default function App() {
       setUploadError("");
       setUploadFiles([]);
       loadRoads();
+      loadActivityHistory();
     } catch (err) {
       setUploadError(err.message || "Не удалось очистить дороги.");
     }
@@ -1761,6 +1829,7 @@ export default function App() {
       setTileForm({ title: "" });
       await loadUploads();
       await loadAnalytics();
+      await loadActivityHistory();
     } catch (error) {
       setAiError(`Ошибка загрузки: ${error.message}`);
     } finally {
@@ -1774,6 +1843,7 @@ export default function App() {
     try {
       const result = await vectorizeUpload(token, lastUploadedSnapshot.id, "road");
       setVectorStatus(`Создано векторных объектов: ${result.features?.length || 0}. Статус: проверка.`);
+      await loadActivityHistory();
     } catch (error) {
       setVectorStatus(`Векторизация недоступна: ${error.message}`);
     }
@@ -1790,6 +1860,37 @@ export default function App() {
       URL.revokeObjectURL(url);
     } catch (error) {
       setVectorStatus(`Экспорт недоступен: ${error.message}`);
+    }
+  }
+
+  async function handleClearMyData() {
+    const confirmed = window.confirm(
+      "Удалить ваши загруженные GeoTIFF-снимки, распознанные маски и векторы, историю расчётов и созданные вами активные пожары? " +
+      "Данные ISDM, OSM и других пользователей не удаляются. Общий SHP-слой дорог удалится только если вы были его последним загрузившим."
+    );
+    if (!confirmed) return;
+    setClearingUserData(true);
+    setClearUserDataError("");
+    setClearUserDataStatus("");
+    try {
+      const result = await clearMyUploadedData(token);
+      setClearUserDataStatus(
+        `Удалено снимков: ${result.uploads_removed}; расчётов: ${result.risk_records_removed}; файлов: ${result.files_removed}. ` +
+        (result.roads_layer_removed?.length
+          ? `Удалён дорожный SHP: ${result.roads_layer_removed.join(", ")}.`
+          : "Общий SHP-слой сохранён, если его загрузчик не подтверждён.")
+      );
+      setLastUploadedSnapshot(null);
+      setMapSnapshotId(null);
+      setSelectedPoint(null);
+      setPointRisk(null);
+      setActiveFires([]);
+      setRiskHistory([]);
+      await Promise.all([loadUploads(), loadAnalytics(), loadRoads(), loadActivityHistory()]);
+    } catch (error) {
+      setClearUserDataError(error.message || "Не удалось очистить данные.");
+    } finally {
+      setClearingUserData(false);
     }
   }
 
@@ -1939,25 +2040,42 @@ export default function App() {
               )}
 
               <div className="snapshot-bar">
-                <label>
-                  <input type="checkbox" checked={showRivers} onChange={(event) => setShowRivers(event.target.checked)} />
-                  Реки
-                </label>
-                <label>
-                  <input type="checkbox" checked={showWater} onChange={(event) => setShowWater(event.target.checked)} />
-                  Водоёмы
-                </label>
-                <label>
-                  <input type="checkbox" checked={showHistoricalFires} onChange={(event) => setShowHistoricalFires(event.target.checked)} />
-                  Исторические точки
-                </label>
-                <label>
-                  <input type="checkbox" checked={showHistoricalHeatmap} onChange={(event) => setShowHistoricalHeatmap(event.target.checked)} />
-                  Тепловая карта истории
-                </label>
-                {(showHistoricalFires || showHistoricalHeatmap) && (
-                  <span className="muted">ISDM-Рослесхоз · исторические записи, не текущий прогноз</span>
-                )}
+                <div className="map-filter-dropdown">
+                  <button
+                    type="button"
+                    className={`map-filter-trigger ${mapFiltersOpen ? "active" : ""}`}
+                    aria-expanded={mapFiltersOpen}
+                    onClick={() => setMapFiltersOpen((open) => !open)}
+                  >
+                    <Layers size={16} />
+                    Фильтры карты
+                    <span className="map-filter-count">
+                      {[showRivers, showWater, showHistoricalFires, showHistoricalHeatmap].filter(Boolean).length}
+                    </span>
+                    <ChevronDown size={15} />
+                  </button>
+                  {mapFiltersOpen && (
+                    <div className="map-filter-menu" role="group" aria-label="Слои карты">
+                      <label>
+                        <input type="checkbox" checked={showRivers} onChange={(event) => setShowRivers(event.target.checked)} />
+                        Реки
+                      </label>
+                      <label>
+                        <input type="checkbox" checked={showWater} onChange={(event) => setShowWater(event.target.checked)} />
+                        Водоёмы
+                      </label>
+                      <label>
+                        <input type="checkbox" checked={showHistoricalFires} onChange={(event) => setShowHistoricalFires(event.target.checked)} />
+                        Исторические точки пожаров
+                      </label>
+                      <label>
+                        <input type="checkbox" checked={showHistoricalHeatmap} onChange={(event) => setShowHistoricalHeatmap(event.target.checked)} />
+                        Тепловая карта истории
+                      </label>
+                      <p>Исторические слои построены по реестру ISDM-Рослесхоз.</p>
+                    </div>
+                  )}
+                </div>
                 <label>
                   Маска дорог на карте{" "}
                   <select
@@ -2691,26 +2809,64 @@ export default function App() {
                 <div>
                   <h2>История</h2>
                   <p className="muted">
-                    Расчёты риска по точке и обработанные космоснимки.
+                    Загрузки, распознавание дорог, расчёты и другие события пользователя.
                   </p>
                 </div>
-                <div className="tab-strip">
+                <div className="history-head-actions">
+                  <div className="tab-strip">
+                    <button
+                      className={historyTab === "events" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setHistoryTab("events")}
+                    >
+                      Все события <span>{activityHistory.length}</span>
+                    </button>
+                    <button
+                      className={historyTab === "risk" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setHistoryTab("risk")}
+                    >
+                      Расчёты <span>{riskHistory.length}</span>
+                    </button>
+                    <button
+                      className={historyTab === "uploads" ? "tab-btn active" : "tab-btn"}
+                      onClick={() => setHistoryTab("uploads")}
+                    >
+                      Снимки <span>{safeUploads.length}</span>
+                    </button>
+                  </div>
                   <button
-                    className={historyTab === "risk" ? "tab-btn active" : "tab-btn"}
-                    onClick={() => setHistoryTab("risk")}
+                    className="btn-danger clear-user-data-btn"
+                    onClick={handleClearMyData}
+                    disabled={clearingUserData}
+                    title="Удалить загруженные вами данные и производные результаты"
                   >
-                    Расчёты риска <span>{riskHistory.length}</span>
-                  </button>
-                  <button
-                    className={historyTab === "uploads" ? "tab-btn active" : "tab-btn"}
-                    onClick={() => setHistoryTab("uploads")}
-                  >
-                    Снимки <span>{safeUploads.length}</span>
+                    <Trash2 size={15} />
+                    {clearingUserData ? "Очистка…" : "Очистить мои данные"}
                   </button>
                 </div>
               </div>
+              {clearUserDataStatus && <Alert type="success">{clearUserDataStatus}</Alert>}
+              {clearUserDataError && <Alert type="error">{clearUserDataError}</Alert>}
 
-              {historyTab === "risk" ? (
+              {historyTab === "events" ? (
+                activityHistory.length === 0 ? (
+                  <EmptyState
+                    icon={History}
+                    title="Событий пока нет"
+                    text="Загрузка дорожного SHP, GeoTIFF и результаты распознавания появятся здесь."
+                  />
+                ) : (
+                  <div className="activity-event-list">
+                    {activityHistory.map((event) => (
+                      <ActivityEventCard
+                        key={event.id}
+                        event={event}
+                        expanded={expandedActivityId === event.id}
+                        onToggle={() => setExpandedActivityId((current) => current === event.id ? null : event.id)}
+                      />
+                    ))}
+                  </div>
+                )
+              ) : historyTab === "risk" ? (
                 riskHistory.length === 0 ? (
                   <EmptyState
                     icon={History}

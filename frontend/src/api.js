@@ -265,6 +265,21 @@ export async function getHistoricalFires(token, options = {}) {
   return parseResponse(response);
 }
 
+export async function getActivityHistory(token) {
+  const response = await fetchWithTimeout(`${API_URL}/activity/history?limit=500`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return parseResponse(response);
+}
+
+export async function clearMyUploadedData(token) {
+  const response = await fetchWithTimeout(`${API_URL}/account/data`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  }, 60000);
+  return parseResponse(response);
+}
+
 export async function getHistoricalFireHeatmap(token, bounds, cellDegrees = 0.035) {
   const rounded = {
     minLat: Number(bounds.minLat.toFixed(3)),

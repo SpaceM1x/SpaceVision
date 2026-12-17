@@ -2655,6 +2655,137 @@ button[type="submit"]:hover:not(:disabled),
   color: var(--green-700);
 }
 
+.history-head-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.clear-user-data-btn {
+  white-space: nowrap;
+}
+
+.activity-event-list {
+  display: grid;
+  gap: 10px;
+}
+
+.activity-event {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.activity-event:hover,
+.activity-event.expanded {
+  border-color: #b7d8c5;
+  box-shadow: var(--shadow-md);
+}
+
+.activity-event-head {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.activity-event-head:hover:not(:disabled) {
+  background: #f8fbf9;
+}
+
+.activity-event-icon {
+  display: grid;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--green-100);
+  color: var(--green-800);
+}
+
+.activity-event-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.activity-event-main strong {
+  color: var(--ink-900);
+  font-size: 13.5px;
+}
+
+.activity-event-main span,
+.activity-event-main small {
+  color: var(--ink-500);
+  font-size: 11.5px;
+}
+
+.activity-event-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-event-chevron {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--ink-500);
+  transition: transform 0.16s ease;
+}
+
+.activity-event.expanded .activity-event-chevron {
+  transform: rotate(180deg);
+}
+
+.activity-event-details {
+  display: grid;
+  gap: 12px;
+  padding: 0 14px 14px 62px;
+}
+
+.activity-event-facts {
+  display: grid;
+  grid-template-columns: minmax(100px, 150px) minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12px;
+}
+
+.activity-event-facts span {
+  color: var(--ink-500);
+}
+
+.activity-event-facts strong {
+  min-width: 0;
+  color: var(--ink-700);
+  overflow-wrap: anywhere;
+}
+
+.activity-event-details pre {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f7faf8;
+  color: #355144;
+  font: 11px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .risk-history-summary-main {
   display: inline-flex;
   align-items: center;
@@ -2980,6 +3111,20 @@ button[type="submit"]:hover:not(:disabled),
     gap: 10px;
   }
 
+  .history-head-actions {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .history-head-actions .tab-strip {
+    min-width: 0;
+  }
+
+  .history-head-actions .clear-user-data-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
   .tab-strip {
     width: 100%;
   }
@@ -3190,6 +3335,80 @@ button[type="submit"]:hover:not(:disabled),
   width: 15px;
   height: 15px;
   accent-color: var(--green-700);
+}
+
+.map-filter-dropdown {
+  position: relative;
+  flex: 0 0 auto;
+  z-index: 1001;
+}
+
+.map-filter-trigger {
+  min-height: 36px;
+  padding: 7px 10px;
+  background: #fff;
+  color: var(--ink-700);
+  font-size: 12px;
+}
+
+.map-filter-trigger.active {
+  border-color: var(--green-500);
+  color: var(--green-800);
+  background: var(--green-50);
+}
+
+.map-filter-count {
+  min-width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--green-100);
+  color: var(--green-800);
+  font-size: 11px;
+}
+
+.map-filter-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 1200;
+  width: 260px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 38px rgba(13, 59, 38, 0.18);
+}
+
+.map-filter-menu label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 8px;
+  border-radius: 8px;
+  color: var(--ink-700);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.map-filter-menu label:hover {
+  background: var(--surface-muted);
+}
+
+.map-filter-menu input[type="checkbox"] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+
+.map-filter-menu p {
+  margin: 5px 8px 4px;
+  color: var(--ink-500);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .map-with-explanation {
