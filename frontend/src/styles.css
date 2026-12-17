@@ -3411,6 +3411,16 @@ button[type="submit"]:hover:not(:disabled),
   line-height: 1.4;
 }
 
+.filter-road-swatch {
+  display: inline-block;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 4px;
+  border-radius: 999px;
+  background: #00a8e8;
+  box-shadow: 0 0 0 1px rgba(0, 120, 180, 0.12);
+}
+
 .map-with-explanation {
   gap: 18px;
 }

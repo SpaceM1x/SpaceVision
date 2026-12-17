@@ -31,6 +31,7 @@ import {
   ImageOverlay,
   MapContainer,
   Marker,
+  Pane,
   Popup,
   TileLayer,
   useMap,
@@ -1332,6 +1333,7 @@ export default function App() {
   const [showHistoricalFires, setShowHistoricalFires] = useState(false);
   const [showHistoricalHeatmap, setShowHistoricalHeatmap] = useState(false);
   const [mapFiltersOpen, setMapFiltersOpen] = useState(false);
+  const [showBrightRoads, setShowBrightRoads] = useState(false);
   const [historicalHeatmap, setHistoricalHeatmap] = useState(null);
   const [mapViewport, setMapViewport] = useState({
     minLat: DEFAULT_CENTER[0] - 0.45,
@@ -1585,6 +1587,36 @@ export default function App() {
       });
     return () => { cancelled = true; };
   }, [token, activeTab]);
+
+  useEffect(() => {
+    if (!token || activeTab !== "map" || !showBrightRoads || roads) return undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      getOsmRoads(
+        token,
+        (mapViewport.minLat + mapViewport.maxLat) / 2,
+        (mapViewport.minLon + mapViewport.maxLon) / 2,
+        15000
+      ).then((data) => {
+        if (!cancelled) setOsmRoads(data);
+      }).catch(() => {
+        if (!cancelled) setOsmRoads(null);
+      });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    token,
+    activeTab,
+    showBrightRoads,
+    Boolean(roads),
+    mapViewport.minLat,
+    mapViewport.minLon,
+    mapViewport.maxLat,
+    mapViewport.maxLon,
+  ]);
 
   useEffect(() => {
     loadRoads();
@@ -2053,12 +2085,17 @@ export default function App() {
                     <Layers size={16} />
                     Фильтры карты
                     <span className="map-filter-count">
-                      {[showRivers, showWater, showHistoricalFires, showHistoricalHeatmap].filter(Boolean).length}
+                      {[showBrightRoads, showRivers, showWater, showHistoricalFires, showHistoricalHeatmap].filter(Boolean).length}
                     </span>
                     <ChevronDown size={15} />
                   </button>
                   {mapFiltersOpen && (
                     <div className="map-filter-menu" role="group" aria-label="Слои карты">
+                      <label>
+                        <input type="checkbox" checked={showBrightRoads} onChange={(event) => setShowBrightRoads(event.target.checked)} />
+                        <span className="filter-road-swatch" />
+                        Яркие дороги
+                      </label>
                       <label>
                         <input type="checkbox" checked={showRivers} onChange={(event) => setShowRivers(event.target.checked)} />
                         Реки
@@ -2230,6 +2267,25 @@ export default function App() {
                         opacity={0.78}
                         zIndex={300}
                       />
+                    )}
+                    {showBrightRoads && (roads || osmRoads)?.features?.length > 0 && (
+                      <Pane
+                        name="brightRoadsPane"
+                        style={{ zIndex: 650, pointerEvents: "none" }}
+                      >
+                        <GeoJSON
+                          data={roads || osmRoads}
+                          pathOptions={{
+                            color: "#00a8e8",
+                            weight: 5,
+                            opacity: 1,
+                            lineCap: "round",
+                            lineJoin: "round",
+                            fillColor: "#00a8e8",
+                            fillOpacity: 0.18,
+                          }}
+                        />
+                      </Pane>
                     )}
                     {fireStations.filter((station) => station.lat != null && station.lon != null).map((station) => (
                       <Marker key={station.id} position={[station.lat, station.lon]}>
