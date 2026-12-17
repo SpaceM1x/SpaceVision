@@ -44,7 +44,7 @@ import {
   getFireStations,
   getActiveFires,
   getHistoricalFires,
-  getHistoricalFireHeatmap,
+  getHistoricalFireHeatmapImage,
   getThematicLayer,
   downloadVectorExport,
   vectorizeUpload,
@@ -436,14 +436,6 @@ function MapViewReporter({ onView }) {
     return () => map.off("moveend zoomend", report);
   }, [map, onView]);
   return null;
-}
-
-function fireHeatColor(intensity) {
-  if (intensity >= 0.8) return "#d7191c";
-  if (intensity >= 0.6) return "#fdae61";
-  if (intensity >= 0.4) return "#ffffbf";
-  if (intensity >= 0.2) return "#a6d96a";
-  return "#1a9641";
 }
 
 function BarList({ items }) {
@@ -1500,17 +1492,22 @@ export default function App() {
       return undefined;
     }
     let cancelled = false;
-    getHistoricalFireHeatmap(token, mapViewport)
-      .then((data) => {
-        if (!cancelled) setHistoricalHeatmap(data);
-      })
-      .catch(() => {
-        if (!cancelled) setHistoricalHeatmap(null);
-      });
+    const zoom = mapViewport.zoom;
+    const resolution = zoom <= 8 ? 256 : zoom <= 11 ? 384 : 512;
+    const timer = window.setTimeout(() => {
+      getHistoricalFireHeatmapImage(token, mapViewport, resolution)
+        .then((data) => {
+          if (!cancelled) setHistoricalHeatmap(data);
+        })
+        .catch(() => {
+          if (!cancelled) setHistoricalHeatmap(null);
+        });
+    }, 350);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [token, activeTab, showHistoricalHeatmap, mapViewport.minLat, mapViewport.minLon, mapViewport.maxLat, mapViewport.maxLon]);
+  }, [token, activeTab, showHistoricalHeatmap, mapViewport.minLat, mapViewport.minLon, mapViewport.maxLat, mapViewport.maxLon, mapViewport.zoom]);
 
   useEffect(() => {
     if (!token || activeTab !== "map") return undefined;
@@ -2102,25 +2099,15 @@ export default function App() {
                         }}
                       />
                     )}
-                    {showHistoricalHeatmap && historicalHeatmap?.features?.length > 0 && (
-                      <GeoJSON
-                        data={historicalHeatmap}
-                        style={(feature) => ({
-                          color: fireHeatColor(feature?.properties?.intensity ?? 0),
-                          fillColor: fireHeatColor(feature?.properties?.intensity ?? 0),
-                          weight: 0.6,
-                          opacity: 0.45,
-                          fillOpacity: 0.48,
-                        })}
-                        onEachFeature={(feature, layer) => {
-                          const properties = feature.properties || {};
-                          layer.bindPopup(
-                            `<strong>Историческая пожарная активность</strong><br/>` +
-                            `Пожаров в ячейке: ${properties.fire_count}<br/>` +
-                            `Период: ${properties.period?.[0] ?? "—"}–${properties.period?.[1] ?? "—"}<br/>` +
-                            `Источник: ISDM-Рослесхоз`
-                          );
-                        }}
+                    {showHistoricalHeatmap && historicalHeatmap?.url && (
+                      <ImageOverlay
+                        url={historicalHeatmap.url}
+                        bounds={[
+                          [historicalHeatmap.bounds.minLat, historicalHeatmap.bounds.minLon],
+                          [historicalHeatmap.bounds.maxLat, historicalHeatmap.bounds.maxLon],
+                        ]}
+                        opacity={0.78}
+                        zIndex={300}
                       />
                     )}
                     {fireStations.filter((station) => station.lat != null && station.lon != null).map((station) => (

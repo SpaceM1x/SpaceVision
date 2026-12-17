@@ -1,5 +1,7 @@
 const API_URL =
   import.meta.env.VITE_API_URL || `${window.location.protocol}//${window.location.hostname}:8000`;
+const heatmapCache = new Map();
+const heatmapImageCache = new Map();
 
 async function parseResponse(response) {
   if (!response.ok) {
@@ -264,11 +266,21 @@ export async function getHistoricalFires(token, options = {}) {
 }
 
 export async function getHistoricalFireHeatmap(token, bounds, cellDegrees = 0.035) {
+  const rounded = {
+    minLat: Number(bounds.minLat.toFixed(3)),
+    minLon: Number(bounds.minLon.toFixed(3)),
+    maxLat: Number(bounds.maxLat.toFixed(3)),
+    maxLon: Number(bounds.maxLon.toFixed(3)),
+  };
+  const cacheKey = [
+    rounded.minLat, rounded.minLon, rounded.maxLat, rounded.maxLon, cellDegrees,
+  ].join(":");
+  if (heatmapCache.has(cacheKey)) return heatmapCache.get(cacheKey);
   const params = new URLSearchParams({
-    min_lat: String(bounds.minLat),
-    min_lon: String(bounds.minLon),
-    max_lat: String(bounds.maxLat),
-    max_lon: String(bounds.maxLon),
+    min_lat: String(rounded.minLat),
+    min_lon: String(rounded.minLon),
+    max_lat: String(rounded.maxLat),
+    max_lon: String(rounded.maxLon),
     cell_degrees: String(cellDegrees),
   });
   const response = await fetchWithTimeout(
@@ -276,7 +288,49 @@ export async function getHistoricalFireHeatmap(token, bounds, cellDegrees = 0.03
     { headers: { Authorization: `Bearer ${token}` } },
     60000
   );
-  return parseResponse(response);
+  const result = await parseResponse(response);
+  heatmapCache.set(cacheKey, result);
+  if (heatmapCache.size > 24) heatmapCache.delete(heatmapCache.keys().next().value);
+  return result;
+}
+
+export async function getHistoricalFireHeatmapImage(token, bounds, width = 384) {
+  const rounded = {
+    minLat: Number(bounds.minLat.toFixed(3)),
+    minLon: Number(bounds.minLon.toFixed(3)),
+    maxLat: Number(bounds.maxLat.toFixed(3)),
+    maxLon: Number(bounds.maxLon.toFixed(3)),
+  };
+  const cacheKey = [
+    rounded.minLat, rounded.minLon, rounded.maxLat, rounded.maxLon, width,
+  ].join(":");
+  if (heatmapImageCache.has(cacheKey)) return heatmapImageCache.get(cacheKey);
+  const params = new URLSearchParams({
+    min_lat: String(rounded.minLat),
+    min_lon: String(rounded.minLon),
+    max_lat: String(rounded.maxLat),
+    max_lon: String(rounded.maxLon),
+    width: String(width),
+  });
+  const response = await fetchWithTimeout(
+    `${API_URL}/fires/historical/heatmap.png?${params}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    30000
+  );
+  if (!response.ok) return parseResponse(response);
+  const result = {
+    url: URL.createObjectURL(await response.blob()),
+    bounds: rounded,
+    fireCount: Number(response.headers.get("X-Historical-Fire-Count") || 0),
+  };
+  heatmapImageCache.set(cacheKey, result);
+  if (heatmapImageCache.size > 12) {
+    const oldestKey = heatmapImageCache.keys().next().value;
+    const oldest = heatmapImageCache.get(oldestKey);
+    if (oldest?.url) URL.revokeObjectURL(oldest.url);
+    heatmapImageCache.delete(oldestKey);
+  }
+  return result;
 }
 
 export async function vectorizeUpload(token, uploadId, objectType = "road") {

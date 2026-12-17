@@ -2,6 +2,8 @@
 import logging
 import json
 import math
+import hashlib
+from functools import lru_cache
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -33,6 +35,7 @@ from .database import (
 )
 from .distance import distance_to_nearest_road
 from .fire_history import FireRiskRecord, record_fire_risk
+from .fire_heatmap import render_fire_density
 from .fire_ml import FireMLError, point_fire_probability
 from .fire_registry import fire_statistics
 from .fire_registry import load_fire_registry
@@ -765,25 +768,24 @@ def create_fire_incident(
     }
 
 
-@app.get("/fires/historical/heatmap")
-def historical_fires_heatmap(
+@lru_cache(maxsize=32)
+def _build_historical_heatmap(
     min_lat: float,
     min_lon: float,
     max_lat: float,
     max_lon: float,
-    cell_degrees: float = Query(0.035, ge=0.005, le=0.25),
-    current_user: User = Depends(get_current_user),
+    requested_cell_degrees: float,
 ) -> dict:
-    """Return historical fire-density cells for an independent map overlay."""
-    del current_user
-    if not (-90 <= min_lat < max_lat <= 90 and -180 <= min_lon < max_lon <= 180):
-        raise HTTPException(status_code=400, detail="Некорректная область heatmap.")
-    if (max_lat - min_lat) * (max_lon - min_lon) / (cell_degrees**2) > 20_000:
-        raise HTTPException(status_code=400, detail="Слишком большая область или слишком мелкая сетка.")
-    try:
-        frame = load_fire_registry()
-    except Exception as error:
-        raise HTTPException(status_code=503, detail=f"Исторический реестр недоступен: {error}") from error
+    """Build and cache a complete viewport grid, including zero-fire cells."""
+    frame = load_fire_registry()
+    area = (max_lat - min_lat) * (max_lon - min_lon)
+    cell_degrees = max(requested_cell_degrees, math.sqrt(area / 5000))
+    if cell_degrees > 0.25:
+        raise ValueError("Увеличьте масштаб карты для теплового слоя.")
+    columns = max(1, math.ceil((max_lon - min_lon) / cell_degrees))
+    rows = max(1, math.ceil((max_lat - min_lat) / cell_degrees))
+    if rows * columns > 6000:
+        raise ValueError("Слишком детальная сетка; отдалите карту.")
     frame = frame[
         (frame["lat"] >= min_lat)
         & (frame["lat"] <= max_lat)
@@ -792,18 +794,20 @@ def historical_fires_heatmap(
     ]
     bins: dict[tuple[int, int], list] = {}
     for row in frame.itertuples():
-        col = int((float(row.lon) - min_lon) / cell_degrees)
-        grid_row = int((float(row.lat) - min_lat) / cell_degrees)
+        col = min(columns - 1, int((float(row.lon) - min_lon) / cell_degrees))
+        grid_row = min(rows - 1, int((float(row.lat) - min_lat) / cell_degrees))
         bins.setdefault((grid_row, col), []).append(row)
     peak = max((len(items) for items in bins.values()), default=0)
     features = []
-    for (grid_row, col), items in bins.items():
-        south = min_lat + grid_row * cell_degrees
-        west = min_lon + col * cell_degrees
-        north = min(max_lat, south + cell_degrees)
-        east = min(max_lon, west + cell_degrees)
-        intensity = len(items) / peak if peak else 0
-        features.append({
+    for grid_row in range(rows):
+        for col in range(columns):
+            items = bins.get((grid_row, col), [])
+            south = min_lat + grid_row * cell_degrees
+            west = min_lon + col * cell_degrees
+            north = min(max_lat, south + cell_degrees)
+            east = min(max_lon, west + cell_degrees)
+            intensity = len(items) / peak if peak else 0
+            features.append({
             "type": "Feature",
             "geometry": {
                 "type": "Polygon",
@@ -818,7 +822,7 @@ def historical_fires_heatmap(
                 "period": [
                     int(min(item.date.year for item in items)),
                     int(max(item.date.year for item in items)),
-                ],
+                ] if items else None,
             },
         })
     return {
@@ -834,8 +838,75 @@ def historical_fires_heatmap(
                 int(frame["date"].dt.year.max()),
             ] if not frame.empty else None,
             "description": "Число исторических пожаров в каждой ячейке; слой не является текущим прогнозом.",
+            "grid_cells": rows * columns,
         },
     }
+
+
+@app.get("/fires/historical/heatmap")
+def historical_fires_heatmap(
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    cell_degrees: float = Query(0.035, ge=0.005, le=0.25),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Return a fast, cached historical-density overlay for the visible map."""
+    del current_user
+    if not (-90 <= min_lat < max_lat <= 90 and -180 <= min_lon < max_lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректная область heatmap.")
+    cache_bounds = tuple(round(value, 3) for value in (min_lat, min_lon, max_lat, max_lon))
+    try:
+        return _build_historical_heatmap(*cache_bounds, round(cell_degrees, 3))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Исторический реестр недоступен: {error}") from error
+
+
+@app.get("/fires/historical/heatmap.png")
+def historical_fires_heatmap_image(
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    width: int = Query(384, ge=128, le=768),
+    current_user: User = Depends(get_current_user),
+) -> FileResponse:
+    """Return one compact heat raster instead of transferring thousands of polygons."""
+    del current_user
+    if not (-90 <= min_lat < max_lat <= 90 and -180 <= min_lon < max_lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректная область heatmap.")
+    south, west, north, east = (
+        round(min_lat, 3), round(min_lon, 3), round(max_lat, 3), round(max_lon, 3)
+    )
+    signature = f"{south}:{west}:{north}:{east}:{width}"
+    cache_id = hashlib.sha256(signature.encode("ascii")).hexdigest()[:20]
+    target = PREDICTION_DIR / f"historical_heat_{cache_id}.png"
+    metadata: dict = {}
+    if not target.exists():
+        try:
+            frame = load_fire_registry()
+            visible = frame[
+                (frame["lat"] >= south)
+                & (frame["lat"] <= north)
+                & (frame["lon"] >= west)
+                & (frame["lon"] <= east)
+            ]
+            metadata = render_fire_density(visible, (south, west, north, east), target, width=width)
+        except Exception as error:
+            raise HTTPException(status_code=503, detail=f"Не удалось построить heatmap: {error}") from error
+    return FileResponse(
+        target,
+        media_type="image/png",
+        filename="historical-fire-heatmap.png",
+        headers={
+            "Cache-Control": "private, max-age=600",
+            "X-Heatmap-Resolution": str(width),
+            "X-Historical-Fire-Count": str(metadata.get("fire_count", "")),
+        },
+    )
 
 
 @app.get("/admin/users")
