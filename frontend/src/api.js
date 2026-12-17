@@ -263,6 +263,22 @@ export async function getHistoricalFires(token, options = {}) {
   return parseResponse(response);
 }
 
+export async function getHistoricalFireHeatmap(token, bounds, cellDegrees = 0.035) {
+  const params = new URLSearchParams({
+    min_lat: String(bounds.minLat),
+    min_lon: String(bounds.minLon),
+    max_lat: String(bounds.maxLat),
+    max_lon: String(bounds.maxLon),
+    cell_degrees: String(cellDegrees),
+  });
+  const response = await fetchWithTimeout(
+    `${API_URL}/fires/historical/heatmap?${params}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    60000
+  );
+  return parseResponse(response);
+}
+
 export async function vectorizeUpload(token, uploadId, objectType = "road") {
   const response = await fetchWithTimeout(
     `${API_URL}/uploads/${uploadId}/vectorize?object_type=${encodeURIComponent(objectType)}`,

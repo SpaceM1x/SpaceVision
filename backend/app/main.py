@@ -765,6 +765,79 @@ def create_fire_incident(
     }
 
 
+@app.get("/fires/historical/heatmap")
+def historical_fires_heatmap(
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    cell_degrees: float = Query(0.035, ge=0.005, le=0.25),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Return historical fire-density cells for an independent map overlay."""
+    del current_user
+    if not (-90 <= min_lat < max_lat <= 90 and -180 <= min_lon < max_lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректная область heatmap.")
+    if (max_lat - min_lat) * (max_lon - min_lon) / (cell_degrees**2) > 20_000:
+        raise HTTPException(status_code=400, detail="Слишком большая область или слишком мелкая сетка.")
+    try:
+        frame = load_fire_registry()
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Исторический реестр недоступен: {error}") from error
+    frame = frame[
+        (frame["lat"] >= min_lat)
+        & (frame["lat"] <= max_lat)
+        & (frame["lon"] >= min_lon)
+        & (frame["lon"] <= max_lon)
+    ]
+    bins: dict[tuple[int, int], list] = {}
+    for row in frame.itertuples():
+        col = int((float(row.lon) - min_lon) / cell_degrees)
+        grid_row = int((float(row.lat) - min_lat) / cell_degrees)
+        bins.setdefault((grid_row, col), []).append(row)
+    peak = max((len(items) for items in bins.values()), default=0)
+    features = []
+    for (grid_row, col), items in bins.items():
+        south = min_lat + grid_row * cell_degrees
+        west = min_lon + col * cell_degrees
+        north = min(max_lat, south + cell_degrees)
+        east = min(max_lon, west + cell_degrees)
+        intensity = len(items) / peak if peak else 0
+        features.append({
+            "type": "Feature",
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[
+                    [west, south], [east, south], [east, north],
+                    [west, north], [west, south],
+                ]],
+            },
+            "properties": {
+                "fire_count": len(items),
+                "intensity": intensity,
+                "period": [
+                    int(min(item.date.year for item in items)),
+                    int(max(item.date.year for item in items)),
+                ],
+            },
+        })
+    return {
+        "type": "FeatureCollection",
+        "features": features,
+        "source": "ISDM",
+        "metadata": {
+            "count": int(len(frame)),
+            "max_cell_count": peak,
+            "cell_degrees": cell_degrees,
+            "period": [
+                int(frame["date"].dt.year.min()),
+                int(frame["date"].dt.year.max()),
+            ] if not frame.empty else None,
+            "description": "Число исторических пожаров в каждой ячейке; слой не является текущим прогнозом.",
+        },
+    }
+
+
 @app.get("/admin/users")
 def admin_list_users(
     current_user: User = Depends(require_roles("admin")),

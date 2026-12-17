@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   GeoJSON,
+  CircleMarker,
   ImageOverlay,
   MapContainer,
   Marker,
@@ -43,6 +44,7 @@ import {
   getFireStations,
   getActiveFires,
   getHistoricalFires,
+  getHistoricalFireHeatmap,
   getThematicLayer,
   downloadVectorExport,
   vectorizeUpload,
@@ -414,6 +416,34 @@ function formatDate(value) {
 function MapClickHandler({ onClick }) {
   useMapEvents({ click: (event) => onClick(event.latlng) });
   return null;
+}
+
+function MapViewReporter({ onView }) {
+  const map = useMap();
+  useEffect(() => {
+    const report = () => {
+      const bounds = map.getBounds();
+      onView({
+        minLat: bounds.getSouth(),
+        minLon: bounds.getWest(),
+        maxLat: bounds.getNorth(),
+        maxLon: bounds.getEast(),
+        zoom: map.getZoom(),
+      });
+    };
+    report();
+    map.on("moveend zoomend", report);
+    return () => map.off("moveend zoomend", report);
+  }, [map, onView]);
+  return null;
+}
+
+function fireHeatColor(intensity) {
+  if (intensity >= 0.8) return "#d7191c";
+  if (intensity >= 0.6) return "#fdae61";
+  if (intensity >= 0.4) return "#ffffbf";
+  if (intensity >= 0.2) return "#a6d96a";
+  return "#1a9641";
 }
 
 function BarList({ items }) {
@@ -1263,6 +1293,15 @@ export default function App() {
   const [activeFires, setActiveFires] = useState([]);
   const [historicalFires, setHistoricalFires] = useState(null);
   const [showHistoricalFires, setShowHistoricalFires] = useState(false);
+  const [showHistoricalHeatmap, setShowHistoricalHeatmap] = useState(false);
+  const [historicalHeatmap, setHistoricalHeatmap] = useState(null);
+  const [mapViewport, setMapViewport] = useState({
+    minLat: DEFAULT_CENTER[0] - 0.45,
+    minLon: DEFAULT_CENTER[1] - 0.65,
+    maxLat: DEFAULT_CENTER[0] + 0.45,
+    maxLon: DEFAULT_CENTER[1] + 0.65,
+    zoom: DEFAULT_ZOOM,
+  });
 
   const [roads, setRoads] = useState(null);
   const [roadsError, setRoadsError] = useState("");
@@ -1454,6 +1493,24 @@ export default function App() {
     });
     return () => { cancelled = true; };
   }, [token, activeTab, historicalFires]);
+
+  useEffect(() => {
+    if (!token || activeTab !== "map" || !showHistoricalHeatmap || !mapViewport) {
+      setHistoricalHeatmap(null);
+      return undefined;
+    }
+    let cancelled = false;
+    getHistoricalFireHeatmap(token, mapViewport)
+      .then((data) => {
+        if (!cancelled) setHistoricalHeatmap(data);
+      })
+      .catch(() => {
+        if (!cancelled) setHistoricalHeatmap(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, activeTab, showHistoricalHeatmap, mapViewport.minLat, mapViewport.minLon, mapViewport.maxLat, mapViewport.maxLon]);
 
   useEffect(() => {
     if (!token || activeTab !== "map") return undefined;
@@ -1895,13 +1952,14 @@ export default function App() {
                 </label>
                 <label>
                   <input type="checkbox" checked={showHistoricalFires} onChange={(event) => setShowHistoricalFires(event.target.checked)} />
-                  Исторические пожары
+                  Исторические точки
                 </label>
-                {showHistoricalFires && (
-                  <span className="muted">
-                    ISDM-Рослесхоз: годовые исторические наблюдения, не текущие пожары.
-                    На карте показываются последние 1000 точек; полный реестр используется в аналитике.
-                  </span>
+                <label>
+                  <input type="checkbox" checked={showHistoricalHeatmap} onChange={(event) => setShowHistoricalHeatmap(event.target.checked)} />
+                  Тепловая карта истории
+                </label>
+                {(showHistoricalFires || showHistoricalHeatmap) && (
+                  <span className="muted">ISDM-Рослесхоз · исторические записи, не текущий прогноз</span>
                 )}
                 <label>
                   Маска дорог на карте{" "}
@@ -1933,6 +1991,7 @@ export default function App() {
                     zoom={DEFAULT_ZOOM}
                     style={{ height: "100%", width: "100%" }}
                   >
+                    <MapViewReporter onView={setMapViewport} />
                     <MapClickHandler onClick={handleMapClick} />
                     <PlacePointControl
                       active={placingPoint}
@@ -2000,25 +2059,68 @@ export default function App() {
                       <GeoJSON data={water} pathOptions={{ color: "#2563eb", weight: 1.5, fillColor: "#60a5fa", fillOpacity: 0.35 }} />
                     )}
                     {activeFires.filter((fire) => fire.lat != null && fire.lon != null).map((fire) => (
-                      <Marker key={`fire-${fire.id}`} position={[fire.lat, fire.lon]}>
+                      <CircleMarker
+                        key={`fire-${fire.id}`}
+                        center={[fire.lat, fire.lon]}
+                        radius={Math.max(7, mapViewport.zoom - 3)}
+                        pathOptions={{
+                          color: "#991b1b",
+                          weight: 2,
+                          fillColor: "#ef4444",
+                          fillOpacity: 0.9,
+                        }}
+                      >
                         <Popup>
                           <strong>Активный пожар #{fire.id}</strong><br />
                           Статус: {fire.status}<br />
                           Площадь: {fire.area_ha != null ? `${fire.area_ha} га` : "нет данных"}<br />
-                          Обнаружен: {formatDate(fire.detected_at)}
+                          Обнаружен: {formatDate(fire.detected_at)}<br />
+                          Координаты: {Number(fire.lat).toFixed(5)}, {Number(fire.lon).toFixed(5)}
+                          {fire.description && <><br />Описание: {fire.description}</>}
                         </Popup>
-                      </Marker>
+                      </CircleMarker>
                     ))}
                     {showHistoricalFires && historicalFires?.features?.length > 0 && (
                       <GeoJSON
                         data={historicalFires}
                         pointToLayer={(_feature, latlng) => L.circleMarker(latlng, {
-                          radius: 3,
-                          color: "#b91c1c",
+                          radius: Math.max(3, mapViewport.zoom - 7),
+                          color: "#991b1b",
                           fillColor: "#ef4444",
-                          fillOpacity: 0.65,
-                          weight: 1,
+                          fillOpacity: 0.78,
+                          weight: 1.5,
                         })}
+                        onEachFeature={(feature, layer) => {
+                          const properties = feature.properties || {};
+                          layer.bindPopup(
+                            `<strong>Исторический пожар</strong><br/>` +
+                            `Дата: ${properties.date || "нет данных"}<br/>` +
+                            `Площадь: ${properties.area_ha != null ? `${properties.area_ha} га` : "нет данных"}<br/>` +
+                            `Источник: ${properties.dataset || "ISDM-Рослесхоз"}<br/>` +
+                            `Координаты: ${feature.geometry.coordinates[1].toFixed(5)}, ${feature.geometry.coordinates[0].toFixed(5)}`
+                          );
+                        }}
+                      />
+                    )}
+                    {showHistoricalHeatmap && historicalHeatmap?.features?.length > 0 && (
+                      <GeoJSON
+                        data={historicalHeatmap}
+                        style={(feature) => ({
+                          color: fireHeatColor(feature?.properties?.intensity ?? 0),
+                          fillColor: fireHeatColor(feature?.properties?.intensity ?? 0),
+                          weight: 0.6,
+                          opacity: 0.45,
+                          fillOpacity: 0.48,
+                        })}
+                        onEachFeature={(feature, layer) => {
+                          const properties = feature.properties || {};
+                          layer.bindPopup(
+                            `<strong>Историческая пожарная активность</strong><br/>` +
+                            `Пожаров в ячейке: ${properties.fire_count}<br/>` +
+                            `Период: ${properties.period?.[0] ?? "—"}–${properties.period?.[1] ?? "—"}<br/>` +
+                            `Источник: ISDM-Рослесхоз`
+                          );
+                        }}
                       />
                     )}
                     {fireStations.filter((station) => station.lat != null && station.lon != null).map((station) => (
@@ -2097,6 +2199,14 @@ export default function App() {
                     )}
                   </MapContainer>
                   <RiskLegend />
+                  {showHistoricalHeatmap && (
+                    <div className="historical-heat-legend">
+                      <strong>Исторические пожары</strong>
+                      <span><i className="heat-cold" /> Меньше</span>
+                      <span><i className="heat-warm" /> Средне</span>
+                      <span><i className="heat-hot" /> Больше</span>
+                    </div>
+                  )}
                 </div>
 
                 <aside className="explanation-panel">

@@ -3063,6 +3063,45 @@ button[type="submit"]:hover:not(:disabled),
   border: 1px solid var(--surface-muted);
 }
 
+.historical-heat-legend {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 800;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid rgba(17, 24, 39, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--shadow-md);
+  color: var(--ink-700);
+  font-size: 11px;
+}
+
+.historical-heat-legend strong {
+  color: var(--ink-900);
+  font-size: 11px;
+}
+
+.historical-heat-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.historical-heat-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.historical-heat-legend .heat-cold { background: #1a9641; }
+.historical-heat-legend .heat-warm { background: #ffffbf; border: 1px solid #e8cf85; }
+.historical-heat-legend .heat-hot { background: #d7191c; }
+
 /* ---------- Visual polish: map workbench and analysis controls ---------- */
 
 .content {
@@ -3262,6 +3301,14 @@ button[type="submit"]:hover:not(:disabled),
 
   .fire-filters input {
     flex: 1 1 110px;
+  }
+
+  .historical-heat-legend {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    justify-content: space-between;
+    gap: 5px;
   }
 }
 

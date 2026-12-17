@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, mapping, shape
+from shapely.geometry import MultiPolygon, Polygon, mapping, shape
 from shapely.ops import unary_union
 
 
@@ -22,9 +22,9 @@ def vectorize_mask(
 ) -> dict[str, Any]:
     """Polygonize a PNG mask and attach its WGS84 extent.
 
-    Roads are represented by center-approximating boundary lines because the
-    segmentation model produces a road footprint, not a centerline. The
-    original mask is retained and the generated result is marked ``review``.
+    Road pixels are exported as filled footprint polygons. The model predicts
+    the visible road surface, not a centerline; preserve the classified area
+    rather than reducing it to a hollow boundary.
     """
     if object_type not in {"road", "water"}:
         raise VectorizationError("Поддерживаются типы road и water.")
@@ -64,15 +64,7 @@ def vectorize_mask(
         }
 
     merged = unary_union(polygons)
-    if object_type == "road":
-        if isinstance(merged, Polygon):
-            geometries = [merged.boundary]
-        elif isinstance(merged, MultiPolygon):
-            geometries = [polygon.boundary for polygon in merged.geoms]
-        else:
-            geometries = [merged]
-    else:
-        geometries = list(merged.geoms) if isinstance(merged, MultiPolygon) else [merged]
+    geometries = list(merged.geoms) if isinstance(merged, MultiPolygon) else [merged]
 
     features = []
     for index, geometry in enumerate(geometries):
