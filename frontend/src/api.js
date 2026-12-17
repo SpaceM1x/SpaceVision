@@ -265,6 +265,21 @@ export async function getHistoricalFires(token, options = {}) {
   return parseResponse(response);
 }
 
+export async function getBrightRoads(token, bounds) {
+  const params = new URLSearchParams({
+    min_lat: String(bounds.minLat),
+    min_lon: String(bounds.minLon),
+    max_lat: String(bounds.maxLat),
+    max_lon: String(bounds.maxLon),
+  });
+  const response = await fetchWithTimeout(
+    `${API_URL}/roads/highlight/geojson?${params}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    30000
+  );
+  return parseResponse(response);
+}
+
 export async function getActivityHistory(token) {
   const response = await fetchWithTimeout(`${API_URL}/activity/history?limit=500`, {
     headers: { Authorization: `Bearer ${token}` },

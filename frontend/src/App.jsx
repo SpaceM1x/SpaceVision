@@ -55,6 +55,7 @@ import {
   getActivityHistory,
   clearMyUploadedData,
   getRoads,
+  getBrightRoads,
   getOsmRoads,
   getRoadsStatus,
   getSettlements,
@@ -1344,6 +1345,8 @@ export default function App() {
   });
 
   const [roads, setRoads] = useState(null);
+  const [brightRoads, setBrightRoads] = useState(null);
+  const [brightRoadsError, setBrightRoadsError] = useState("");
   const [roadsError, setRoadsError] = useState("");
   const [roadsStatus, setRoadsStatus] = useState(null);
   const [osmRoads, setOsmRoads] = useState(null);
@@ -1589,18 +1592,23 @@ export default function App() {
   }, [token, activeTab]);
 
   useEffect(() => {
-    if (!token || activeTab !== "map" || !showBrightRoads || roads) return undefined;
+    if (!token || activeTab !== "map" || !showBrightRoads) {
+      setBrightRoads(null);
+      setBrightRoadsError("");
+      return undefined;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      getOsmRoads(
-        token,
-        (mapViewport.minLat + mapViewport.maxLat) / 2,
-        (mapViewport.minLon + mapViewport.maxLon) / 2,
-        15000
-      ).then((data) => {
-        if (!cancelled) setOsmRoads(data);
+      getBrightRoads(token, mapViewport).then((data) => {
+        if (!cancelled) {
+          setBrightRoads(data);
+          setBrightRoadsError("");
+        }
       }).catch(() => {
-        if (!cancelled) setOsmRoads(null);
+        if (!cancelled) {
+          setBrightRoads(null);
+          setBrightRoadsError("Не удалось загрузить дорожную геометрию для текущего участка.");
+        }
       });
     }, 350);
     return () => {
@@ -1611,7 +1619,6 @@ export default function App() {
     token,
     activeTab,
     showBrightRoads,
-    Boolean(roads),
     mapViewport.minLat,
     mapViewport.minLon,
     mapViewport.maxLat,
@@ -2112,6 +2119,12 @@ export default function App() {
                         <input type="checkbox" checked={showHistoricalHeatmap} onChange={(event) => setShowHistoricalHeatmap(event.target.checked)} />
                         Тепловая карта истории
                       </label>
+                      {showBrightRoads && brightRoadsError && (
+                        <p className="map-filter-error">{brightRoadsError}</p>
+                      )}
+                      {showBrightRoads && brightRoads && !brightRoads.features?.length && (
+                        <p>В текущей области дороги не найдены.</p>
+                      )}
                       <p>Исторические слои построены по реестру ISDM-Рослесхоз.</p>
                     </div>
                   )}
@@ -2144,6 +2157,7 @@ export default function App() {
                   <MapContainer
                     center={DEFAULT_CENTER}
                     zoom={DEFAULT_ZOOM}
+                    preferCanvas
                     style={{ height: "100%", width: "100%" }}
                   >
                     <MapViewReporter onView={setMapViewport} />
@@ -2268,16 +2282,27 @@ export default function App() {
                         zIndex={300}
                       />
                     )}
-                    {showBrightRoads && (roads || osmRoads)?.features?.length > 0 && (
+                    {showBrightRoads && brightRoads?.features?.length > 0 && (
                       <Pane
                         name="brightRoadsPane"
                         style={{ zIndex: 650, pointerEvents: "none" }}
                       >
                         <GeoJSON
-                          data={roads || osmRoads}
+                          data={brightRoads}
+                          pathOptions={{
+                            color: "#ffffff",
+                            weight: 8,
+                            opacity: 0.96,
+                            lineCap: "round",
+                            lineJoin: "round",
+                            fillOpacity: 0,
+                          }}
+                        />
+                        <GeoJSON
+                          data={brightRoads}
                           pathOptions={{
                             color: "#00a8e8",
-                            weight: 5,
+                            weight: 4.5,
                             opacity: 1,
                             lineCap: "round",
                             lineJoin: "round",

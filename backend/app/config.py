@@ -25,6 +25,12 @@ SETTLEMENTS_SHP_PATH = _resolve_shp_path(
 # Optional thematic layers. They are never inferred from missing files.
 RIVERS_SHP_PATH = _resolve_shp_path(os.environ.get("RIVERS_SHP_PATH", "gis/water/rivers.shp"))
 WATER_SHP_PATH = _resolve_shp_path(os.environ.get("WATER_SHP_PATH", "gis/water/water.shp"))
+REFERENCE_ROADS_SHP_PATH = _resolve_shp_path(
+    os.environ.get(
+        "REFERENCE_ROADS_SHP_PATH",
+        "Информация от заказчика/БНЦ/Дороги с NexGIS/Дороги с NexGIS.shp",
+    )
+)
 
 # SHP road influence: characteristic distance (m). The weight is part of the
 # logistic model coefficients in ``fire_risk``.

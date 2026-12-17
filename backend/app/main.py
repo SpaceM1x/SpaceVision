@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pyproj import Transformer
-from shapely.geometry import Point, box
+from shapely.geometry import Point, box, mapping
 from sqlalchemy.orm import Session
 
 from .analytics import build_analytics_summary
@@ -22,6 +22,7 @@ from .config import (
     METRIC_CRS,
     R0_METERS,
     RIVERS_SHP_PATH,
+    REFERENCE_ROADS_SHP_PATH,
     ROADS_SHP_PATH,
     SETTLEMENTS_SHP_PATH,
     WATER_SHP_PATH,
@@ -1312,6 +1313,87 @@ def roads_osm_geojson(
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise HTTPException(status_code=400, detail="Некорректные координаты.")
     return roads_geojson_from_osm(lat, lon, radius_m)
+
+
+@lru_cache(maxsize=2)
+def _load_roads_for_highlight(path_text: str):
+    import geopandas as gpd
+
+    path = Path(path_text)
+    if not path.exists():
+        raise RoadDataError(f"Дорожный слой не найден: {path}")
+    frame = gpd.read_file(path)
+    if frame.crs is None:
+        raise RoadDataError(f"У дорожного слоя отсутствует CRS: {path}")
+    return frame.to_crs("EPSG:4326")
+
+
+@app.get("/roads/highlight/geojson")
+def bright_roads_geojson(
+    min_lat: float,
+    min_lon: float,
+    max_lat: float,
+    max_lon: float,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Get visible road vectors from the user's SHP or bundled customer roads."""
+    del current_user
+    if not (-90 <= min_lat < max_lat <= 90 and -180 <= min_lon < max_lon <= 180):
+        raise HTTPException(status_code=400, detail="Некорректная область дорог.")
+    if ROADS_SHP_PATH.exists():
+        path = ROADS_SHP_PATH
+        source = "uploaded-shapefile"
+    elif REFERENCE_ROADS_SHP_PATH.exists():
+        path = REFERENCE_ROADS_SHP_PATH
+        source = "customer-reference"
+    else:
+        raise HTTPException(status_code=503, detail="Нет загруженного или резервного дорожного SHP.")
+    try:
+        frame = _load_roads_for_highlight(str(path))
+        window = box(min_lon, min_lat, max_lon, max_lat)
+        subset = frame[frame.geometry.intersects(window)].copy()
+        if subset.empty:
+            return {"type": "FeatureCollection", "features": [], "source": source}
+        tolerance = max(0.000005, min((max_lon - min_lon) / 1400, 0.0005))
+        line_parts = []
+        other_features = []
+        for geometry in subset.geometry:
+            clipped = geometry.intersection(window)
+            if clipped.is_empty:
+                continue
+            simplified = clipped.simplify(tolerance, preserve_topology=False)
+            if simplified.geom_type == "LineString":
+                if len(simplified.coords) >= 2:
+                    line_parts.append(simplified)
+            elif simplified.geom_type == "MultiLineString":
+                line_parts.extend(
+                    part for part in simplified.geoms if len(part.coords) >= 2
+                )
+            elif simplified.geom_type in {"Polygon", "MultiPolygon"}:
+                other_features.append({
+                    "type": "Feature",
+                    "geometry": mapping(simplified),
+                    "properties": {"_source": source},
+                })
+        features = []
+        if line_parts:
+            features.append({
+                "type": "Feature",
+                "geometry": {
+                    "type": "MultiLineString",
+                    "coordinates": [
+                        [[float(x), float(y)] for x, y, *_ in part.coords]
+                        for part in line_parts
+                    ],
+                },
+                "properties": {"_source": source, "segments": len(line_parts)},
+            })
+        features.extend(other_features)
+        return {"type": "FeatureCollection", "features": features, "source": source}
+    except RoadDataError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Не удалось прочитать дорожный слой: {error}") from error
 
 
 @app.get("/layers/{layer}/geojson")
