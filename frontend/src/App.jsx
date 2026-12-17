@@ -1877,8 +1877,11 @@ export default function App() {
       setClearUserDataStatus(
         `Удалено снимков: ${result.uploads_removed}; расчётов: ${result.risk_records_removed}; файлов: ${result.files_removed}. ` +
         (result.roads_layer_removed?.length
-          ? `Удалён дорожный SHP: ${result.roads_layer_removed.join(", ")}.`
-          : "Общий SHP-слой сохранён, если его загрузчик не подтверждён.")
+          ? `Удалён дорожный SHP: ${result.roads_layer_removed.join(", ")}.` +
+            (result.roads_layer_owner_unknown ? " Исторический владелец слоя не был записан." : "")
+          : result.roads_layer_present
+            ? "Общий SHP-слой сохранён, так как его загрузчик не подтверждён."
+            : "Загруженного SHP-слоя больше нет.")
       );
       setLastUploadedSnapshot(null);
       setMapSnapshotId(null);

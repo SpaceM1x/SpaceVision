@@ -1188,7 +1188,11 @@ def delete_own_uploaded_data(
         .order_by(AuditLog.created_at.desc())
         .first()
     )
-    if latest_roads_upload and latest_roads_upload.username == username:
+    legacy_admin_cleanup = current_user.role == "admin" and latest_roads_upload is None
+    roads_owner_confirmed = bool(
+        latest_roads_upload and latest_roads_upload.username == username
+    )
+    if roads_owner_confirmed or legacy_admin_cleanup:
         for ext in sorted(ALLOWED_ROAD_EXTENSIONS):
             candidate = ROADS_SHP_PATH.with_suffix(ext)
             if candidate.exists():
@@ -1209,6 +1213,7 @@ def delete_own_uploaded_data(
             "forecasts_removed": forecast_count,
             "files_removed": removed_files,
             "roads_layer_removed": roads_removed,
+            "roads_layer_owner_unknown": legacy_admin_cleanup and bool(roads_removed),
         },
     )
     db.commit()
@@ -1219,6 +1224,8 @@ def delete_own_uploaded_data(
         "forecasts_removed": forecast_count,
         "files_removed": removed_files,
         "roads_layer_removed": roads_removed,
+        "roads_layer_owner_unknown": legacy_admin_cleanup and bool(roads_removed),
+        "roads_layer_present": ROADS_SHP_PATH.exists(),
         "shared_or_external_data_preserved": ["ISDM", "OSM", "данные других пользователей"],
     }
 
