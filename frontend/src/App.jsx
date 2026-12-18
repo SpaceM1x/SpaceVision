@@ -2676,9 +2676,6 @@ export default function App() {
                     <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("shp")}>
                       Скачать SHP
                     </button>
-                    <button className="btn-ghost btn-sm" onClick={() => handleDownloadVectors("osm")}>
-                      Скачать OSM
-                    </button>
                   </div>
                 )}
                 {vectorStatus && <p className="status">{vectorStatus}</p>}
